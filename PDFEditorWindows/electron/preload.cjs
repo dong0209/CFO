@@ -32,7 +32,7 @@ contextBridge.exposeInMainWorld("api", {
   setTitle: (title) => ipcRenderer.invoke("window:set-title", title),
   initialFiles: () => ipcRenderer.invoke("window:initial-files"),
   confirmClose: () => ipcRenderer.invoke("window:confirm-close"),
-  print: (pages) => ipcRenderer.invoke("print", pages),
+  print: (pages, title) => ipcRenderer.invoke("print", pages, title),
   resolveFont: (request) => ipcRenderer.invoke("fonts:resolve", request),
   listFonts: () => ipcRenderer.invoke("fonts:list"),
   pathForFile: (file) => webUtils.getPathForFile(file),

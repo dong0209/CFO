@@ -266,14 +266,22 @@ function registerIpc() {
     mainWindow?.close();
   });
 
-  ipcMain.handle("print", (_e, pages) => printPages(pages));
+  ipcMain.handle("print", (_e, pages, title) => printPages(pages, title));
   ipcMain.handle("fonts:resolve", (_e, request) => fonts.resolveFont(request));
   ipcMain.handle("fonts:list", () => fonts.listFamilies());
 }
 
-/** 以隱藏視窗載入每頁的圖片後呼叫系統列印對話框。 */
-async function printPages(pages) {
-  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+/** 轉成安全的 HTML 文字內容（避免破壞標籤或被當成程式碼執行）。 */
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+/** 以隱藏視窗載入每頁的圖片後呼叫系統列印對話框。
+ * 網頁標題設為文件名稱：系統的「另存為 PDF」會以標題當作建議檔名，
+ * 沒有標題時會改用這個暫存檔案本身的檔名（pdfeditor-print-*.html），導致存出來的檔名很奇怪。 */
+async function printPages(pages, title) {
+  const docTitle = escapeHtml(title || "PDF 文件");
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${docTitle}</title><style>
     @page { margin: 0; }
     html, body { margin: 0; padding: 0; }
     .page { page-break-after: always; break-after: page; width: 100%; height: 100vh; display: flex; align-items: center; justify-content: center; }

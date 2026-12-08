@@ -48,7 +48,7 @@ export interface DesktopApi {
   setTitle(title: string): Promise<void>;
   initialFiles(): Promise<string[]>;
   confirmClose(): Promise<void>;
-  print(pages: Array<{ data: Uint8Array; width: number; height: number }>): Promise<void>;
+  print(pages: Array<{ data: Uint8Array; width: number; height: number }>, title: string): Promise<void>;
   resolveFont(request: FontRequest): Promise<ResolvedFont | null>;
   /** 電腦上已安裝的字族 */
   listFonts(): Promise<Array<{ family: string; label: string }>>;

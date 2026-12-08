@@ -361,7 +361,7 @@ export async function printDocument() {
         step(i + 1);
       }
       setState({ progress: null });
-      await api().print(pages);
+      await api().print(pages, stem(tab));
     }),
   );
 }
