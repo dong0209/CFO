@@ -149,6 +149,8 @@ export interface MergeBookOptions {
 export interface TableWord {
   text: string;
   rect: Rect;
+  /** 落在低信心 OCR 範圍內；表格擷取時這個字所在的儲存格一律標記低信心，不自動猜測內容。 */
+  lowConfidence?: boolean;
 }
 
 /** 頁面上的一「行」文字（以 MuPDF 自己偵測的文字行為準），表格擷取時當作表格的一列。 */
@@ -173,6 +175,8 @@ export interface OcrLine {
   text: string;
   /** 頁面座標 */
   bbox: Rect;
+  /** Tesseract 辨識信心值（0–100）；留空視為高信心。供表格擷取等後續功能判斷是否該提醒人工確認。 */
+  confidence?: number;
 }
 
 export interface SaveOptions {

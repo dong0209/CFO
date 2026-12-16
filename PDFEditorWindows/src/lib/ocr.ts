@@ -100,16 +100,29 @@ export function cleanOcrText(text: string): string {
 }
 
 /**
- * 對指定頁面執行文字辨識（不處理畫面進度或提示），回傳辨識到的總行數；
- * 供「文字辨識」對話框與批次處理共用，批次處理不需要逐頁更新畫面進度文字。
+ * 對指定頁面執行文字辨識（不處理畫面進度或提示），回傳辨識到的總行數與實際處理的頁面；
+ * 供「文字辨識」對話框與批次處理共用。`onlyEmpty` 為 true 時只辨識還沒有文字層的頁面——
+ * 已經有文字的頁面再辨識一次只會疊加一層看不見的重複文字，絕不應該這樣做。
  */
-export async function ocrPages(engineId: number, pages: number[], language: OcrLanguage, onProgress?: (done: number, total: number) => void): Promise<number> {
+export async function ocrPages(
+  engineId: number,
+  pages: number[],
+  language: OcrLanguage,
+  onlyEmpty: boolean,
+  onProgress?: (done: number, total: number, page: number) => void,
+): Promise<{ lineCount: number; targets: number[] }> {
+  const targets: number[] = [];
+  for (const page of pages) {
+    if (!onlyEmpty || !(await engine.hasText(engineId, page))) targets.push(page);
+  }
+  if (!targets.length) return { lineCount: 0, targets };
+
   let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
   let lineCount = 0;
   try {
     worker = await createOcrWorker(language);
-    for (const [i, page] of pages.entries()) {
-      onProgress?.(i, pages.length);
+    for (const [i, page] of targets.entries()) {
+      onProgress?.(i, targets.length, page);
       const png = await engine.exportPageImage(engineId, page, DPI, "png");
       const { data } = await worker.recognize(new Blob([png as BlobPart], { type: "image/png" }), {}, { blocks: true });
       const lines: OcrLine[] = [];
@@ -120,7 +133,7 @@ export async function ocrPages(engineId: number, pages: number[], language: OcrL
             if (!text || line.confidence < 20) continue;
             const k = 72 / DPI;
             const bbox: Rect = [line.bbox.x0 * k, line.bbox.y0 * k, line.bbox.x1 * k, line.bbox.y1 * k];
-            lines.push({ text, bbox });
+            lines.push({ text, bbox, confidence: line.confidence });
           }
         }
       }
@@ -130,25 +143,20 @@ export async function ocrPages(engineId: number, pages: number[], language: OcrL
   } finally {
     await worker?.terminate();
   }
-  return lineCount;
+  return { lineCount, targets };
 }
 
 export async function runOcr(tab: DocTab, pages: number[], language: OcrLanguage, onlyEmpty: boolean) {
-  const targets: number[] = [];
-  for (const page of pages) {
-    if (!onlyEmpty || !(await engine.hasText(tab.engineId, page))) targets.push(page);
-  }
-  if (!targets.length) {
-    toast("選取的頁面都已經有文字，不需要辨識");
-    return;
-  }
-
   rememberLanguage(language);
-  setState({ progress: { title: "正在載入文字辨識引擎…", done: 0, total: targets.length } });
+  setState({ progress: { title: "正在載入文字辨識引擎…", done: 0, total: pages.length } });
   try {
-    const lineCount = await ocrPages(tab.engineId, targets, language, (done, total) =>
-      setState({ progress: { title: `正在辨識第 ${targets[done] + 1} 頁（${done + 1}/${total}）…`, done, total } }),
+    const { lineCount, targets } = await ocrPages(tab.engineId, pages, language, onlyEmpty, (done, total, page) =>
+      setState({ progress: { title: `正在辨識第 ${page + 1} 頁（${done + 1}/${total}）…`, done, total } }),
     );
+    if (!targets.length) {
+      toast("選取的頁面都已經有文字，不需要辨識");
+      return;
+    }
     await refresh(tab.key);
     toast(`文字辨識完成：${targets.length} 頁，${lineCount} 行文字`);
   } catch (error) {

@@ -16,6 +16,10 @@ type OutlineItems = NonNullable<ReturnType<mupdf.PDFDocument["loadOutline"]>>;
 const ROLE_KEY = "PDFEditorRole";
 const STAMP_KEY = "PDFEditorStamp";
 const WRAP_KEY = "PDFEditorWrap";
+/** 頁面上低信心 OCR 文字的外框（4 個數字一組攤平存放），供表格擷取等功能提醒人工確認，絕不自動猜測。 */
+const OCR_LOW_CONFIDENCE_KEY = "PDFEditorOcrLow";
+/** 信心值低於這個門檻的 OCR 文字行視為「不確定」，即使已高於 20（garbage 門檻）仍會標記起來。 */
+const OCR_LOW_CONFIDENCE_THRESHOLD = 85;
 const FONT_KEY = "PDFEditorFont";
 const FONT_STYLE_KEY = "PDFEditorFontStyle";
 /** 外觀由本程式以自選字型產生；移動時只平移外框，不可讓 MuPDF 重新產生外觀 */
@@ -353,6 +357,7 @@ export class PdfEngine {
   extractTableLines(id: number, pageIndex: number, rect: Rect | null): { hasText: boolean; lines: TableLine[] } {
     if (!this.hasText(id, pageIndex)) return { hasText: false, lines: [] };
     const page = this.page(id, pageIndex);
+    const lowConfidenceRects = this.ocrLowConfidenceRects(id, pageIndex);
     const chars: Array<{ c: string; bounds: Rect; size: number }> = [];
     page.toStructuredText("preserve-whitespace").walk({
       onChar(c, _origin, _font, size, quad) {
@@ -382,7 +387,11 @@ export class PdfEngine {
       let current: typeof group = [];
       let lastRight: number | null = null;
       const flush = () => {
-        if (current.length) words.push({ text: current.map((c) => c.c).join(""), rect: unionRect(current) });
+        if (current.length) {
+          const wordRect = unionRect(current);
+          const lowConfidence = lowConfidenceRects.some((r) => rectsIntersect(wordRect, r));
+          words.push({ text: current.map((c) => c.c).join(""), rect: wordRect, ...(lowConfidence ? { lowConfidence: true } : {}) });
+        }
         current = [];
       };
       for (const ch of byX) {
@@ -911,11 +920,30 @@ export class PdfEngine {
   applyOcr(id: number, pageIndex: number, lines: OcrLine[]): void {
     this.op(id, "文字辨識", (doc) => {
       const page = this.load(doc, pageIndex);
-      const runs = lines
-        .filter((line) => line.text.trim() !== "")
-        .map((line) => this.ocrRun(line.text, line.bbox));
+      const visible = lines.filter((line) => line.text.trim() !== "");
+      const runs = visible.map((line) => this.ocrRun(line.text, line.bbox));
       if (runs.length) this.appendText(doc, page, runs, [0, 0, 0], 1, true, "ocr");
+      const lowConfidence = visible.filter((line) => line.confidence !== undefined && line.confidence < OCR_LOW_CONFIDENCE_THRESHOLD).map((line) => line.bbox);
+      if (lowConfidence.length) this.markOcrLowConfidence(page, lowConfidence);
     });
+  }
+
+  /** 記錄本頁哪些範圍是低信心的 OCR 文字（與既有紀錄合併），供表格擷取等功能查詢。 */
+  private markOcrLowConfidence(page: mupdf.PDFPage, rects: Rect[]) {
+    const obj = page.getObject();
+    const existing = obj.get(OCR_LOW_CONFIDENCE_KEY);
+    const previous: number[] = existing.isArray() ? Array.from({ length: existing.length }, (_, i) => existing.get(i).asNumber()) : [];
+    obj.put(OCR_LOW_CONFIDENCE_KEY, [...previous, ...rects.flat()]);
+  }
+
+  /** 讀出本頁已記錄的低信心 OCR 文字外框（4 個數字一組）。 */
+  private ocrLowConfidenceRects(id: number, pageIndex: number): Rect[] {
+    const value = this.page(id, pageIndex).getObject().get(OCR_LOW_CONFIDENCE_KEY);
+    if (!value.isArray()) return [];
+    const flat = Array.from({ length: value.length }, (_, i) => value.get(i).asNumber());
+    const rects: Rect[] = [];
+    for (let i = 0; i + 3 < flat.length; i += 4) rects.push([flat[i], flat[i + 1], flat[i + 2], flat[i + 3]]);
+    return rects;
   }
 
   private latinFonts = new Map<string, mupdf.Font>();

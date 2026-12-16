@@ -1,6 +1,6 @@
 {
   "name": "pdf-editor-windows",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "PDF 編輯器（Windows 版）",
   "main": "electron/main.cjs",
   "scripts": {

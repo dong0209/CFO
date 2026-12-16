@@ -87,22 +87,37 @@ export function detectColumnBoundaries(lines: TableLine[], regionRect: Rect | nu
 }
 
 /** 依欄分隔線把每一行的文字分配到各欄，回傳文字格線（一列一個字串陣列）。 */
+function columnOf(word: { rect: Rect }, columnBoundaries: number[], columnCount: number): number {
+  const center = (word.rect[0] + word.rect[2]) / 2;
+  for (let i = 0; i < columnCount; i++) {
+    if (center >= columnBoundaries[i] && center < columnBoundaries[i + 1]) return i;
+  }
+  return columnCount - 1;
+}
+
 export function buildGrid(lines: TableLine[], columnBoundaries: number[]): string[][] {
   const columnCount = Math.max(1, columnBoundaries.length - 1);
   return lines.map((line) => {
     const cells: string[][] = Array.from({ length: columnCount }, () => []);
     for (const word of [...line.words].sort((a, b) => a.rect[0] - b.rect[0])) {
-      const center = (word.rect[0] + word.rect[2]) / 2;
-      let col = columnCount - 1;
-      for (let i = 0; i < columnCount; i++) {
-        if (center >= columnBoundaries[i] && center < columnBoundaries[i + 1]) {
-          col = i;
-          break;
-        }
-      }
-      cells[col].push(word.text);
+      cells[columnOf(word, columnBoundaries, columnCount)].push(word.text);
     }
     return cells.map((parts) => parts.join(" ").trim());
+  });
+}
+
+/**
+ * 依同一套欄分隔線，標出哪些儲存格落在低信心 OCR 範圍內（只要有一個字低信心，整格就算低信心）。
+ * 必須與 buildGrid 使用同一份 `lines`／`columnBoundaries`，兩者的列、欄索引才會一一對應。
+ */
+export function buildConfidenceGrid(lines: TableLine[], columnBoundaries: number[]): boolean[][] {
+  const columnCount = Math.max(1, columnBoundaries.length - 1);
+  return lines.map((line) => {
+    const low = Array.from({ length: columnCount }, () => false);
+    for (const word of line.words) {
+      if (word.lowConfidence) low[columnOf(word, columnBoundaries, columnCount)] = true;
+    }
+    return low;
   });
 }
 
@@ -130,16 +145,40 @@ export function mergeRows(grid: string[][], index: number): string[][] {
 
 /** 把多頁的表格格線（文字）接起來；`removeRepeatedHeader` 時，第二頁（含）之後若第一列與第一頁第一列完全相同就略過。 */
 export function concatGrids(pages: string[][][], removeRepeatedHeader: boolean): string[][] {
+  return concatParallel(pages, pages, removeRepeatedHeader);
+}
+
+/**
+ * 依文字格線（`textPages`）判斷哪些列是重複的標題列而要略過，把同樣位置對應的另一組格線
+ * （例如 buildConfidenceGrid 產生的低信心標記）接起來；`pages` 與 `textPages` 的列、欄
+ * 必須一一對應（同一份 `lines`／`columnBoundaries` 算出來的）。
+ */
+export function concatParallel<T>(pages: T[][][], textPages: string[][][], removeRepeatedHeader: boolean): T[][] {
   if (!pages.length) return [];
-  const header = pages[0][0];
-  const result: string[][] = [];
+  const header = textPages[0]?.[0];
+  const result: T[][] = [];
   pages.forEach((grid, pageIndex) => {
     grid.forEach((row, rowIndex) => {
-      if (pageIndex > 0 && rowIndex === 0 && removeRepeatedHeader && header && row.join("\u0001") === header.join("\u0001")) return;
+      const textRow = textPages[pageIndex]?.[rowIndex];
+      if (pageIndex > 0 && rowIndex === 0 && removeRepeatedHeader && header && textRow && textRow.join("\u0001") === header.join("\u0001")) return;
       result.push(row);
     });
   });
   return result;
+}
+
+/**
+ * 判讀整份格線的每個儲存格；`confidenceGrid`（來自 buildConfidenceGrid／concatParallel）有標記的
+ * 儲存格一律強制視為低信心，即使文字本身看起來能乾淨解析成數字，也不會自動當作數字使用。
+ */
+export function classifyGrid(textGrid: string[][], confidenceGrid?: boolean[][]): TableCellValue[][] {
+  return textGrid.map((row, r) =>
+    row.map((text, c) => {
+      const value = classifyCellText(text);
+      if (confidenceGrid?.[r]?.[c]) return { ...value, kind: "text", value: null, confidence: "low" };
+      return value;
+    }),
+  );
 }
 
 function csvField(text: string): string {

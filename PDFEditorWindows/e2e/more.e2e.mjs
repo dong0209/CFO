@@ -588,6 +588,28 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
+  step("表格擷取成 Excel：在頁面上用滑鼠框選範圍（只選 Name／Amount 兩欄，排除 Date 欄）");
+  await menu("table-extract");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .radio", { hasText: "在頁面上框選範圍" }).locator("input").check();
+  {
+    const box = await page.locator(".dialog").locator("div[style*='cursor: crosshair']").boundingBox();
+    assert.ok(box, "應顯示可框選的頁面縮圖");
+    // 頁面寬 595pt、縮圖寬 420px，比例約 0.706；x 範圍 10~310pt 只涵蓋 Name／Amount 兩欄，y 涵蓋全頁高度避免猜列位置
+    const scale = box.width / 595;
+    await page.mouse.move(box.x + 10 * scale, box.y + 5 * scale);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 310 * scale, box.y + box.height - 5);
+    await page.mouse.up();
+  }
+  await page.locator(".dialog .primary", { hasText: "開始掃描" }).click();
+  await page.waitForSelector(".table-extract-grid", { timeout: 10000 });
+  const regionCellTexts = await page.locator(".table-extract-grid input").evaluateAll((els) => els.map((el) => el.value));
+  assert.ok(!regionCellTexts.some((t) => /2025|Date/.test(t)), `框選範圍應排除 Date 欄：${JSON.stringify(regionCellTexts)}`);
+  assert.ok(regionCellTexts.includes("Name") && regionCellTexts.includes("Amount"), `框選範圍應包含 Name／Amount 欄：${JSON.stringify(regionCellTexts)}`);
+  await page.locator(".dialog button", { hasText: "取消" }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
   step("批次處理：合併成一份");
   const mergeBatchDir = join(work, "批次合併");
   mkdirSync(mergeBatchDir, { recursive: true });
@@ -660,6 +682,164 @@ try {
     assert.equal(second.countPages(), 2, "第二節應為 2 頁");
     assert.ok(first.loadPage(0).toStructuredText("").asText().includes("Sec1"));
     assert.ok(second.loadPage(0).toStructuredText("").asText().includes("Sec3"));
+  }
+
+  step("批次處理：文字辨識（OCR）只辨識沒有文字的頁面，不會對已有文字的頁面重複疊加");
+  const ocrBatchDir = join(work, "批次OCR");
+  mkdirSync(ocrBatchDir, { recursive: true });
+  {
+    const doc = new mupdf.PDFDocument();
+    const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, "BT /F1 24 Tf 72 700 Td (Already Has Text) Tj ET"));
+    const scanSource = new mupdf.PDFDocument();
+    const scanFont = scanSource.addSimpleFont(new mupdf.Font("Helvetica"));
+    scanSource.insertPage(0, scanSource.addPage([0, 0, 595, 842], 0, { Font: { F1: scanFont } }, "BT /F1 36 Tf 72 700 Td (Scanned Content Here) Tj ET"));
+    const pixmap = scanSource.loadPage(0).toPixmap(mupdf.Matrix.scale(2, 2), mupdf.ColorSpace.DeviceRGB, false);
+    const image = doc.addImage(new mupdf.Image(pixmap));
+    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { XObject: { Im0: image } }, "q 595 0 0 842 0 0 cm /Im0 Do Q"));
+    writeFileSync(join(ocrBatchDir, "混合.pdf"), doc.saveToBuffer("").asUint8Array());
+  }
+  await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, ocrBatchDir);
+  await menu("batch");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .field button").nth(0).click();
+  await page.waitForFunction(() => /找到 \d+ 個/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator(".dialog .field button").nth(1).click();
+  await page.locator(".dialog .radio", { hasText: "文字辨識（OCR）" }).locator("input").check();
+  await page.locator(".dialog .field", { hasText: "語言" }).locator("select").selectOption("eng");
+  await page.locator(".dialog .primary", { hasText: "開始處理" }).click();
+  await page.locator('.dialog:has-text("批次處理結果")').waitFor({ timeout: 180000 });
+  await page.locator(".dialog .primary", { hasText: "確定" }).click();
+  await page.waitForTimeout(300);
+  {
+    const outDir = readdirSync(ocrBatchDir).map((n) => join(ocrBatchDir, n)).find((p) => statSync(p).isDirectory() && p.includes("文字辨識"));
+    assert.ok(outDir, "應建立批次輸出子資料夾");
+    const doc = mupdf.Document.openDocument(readFileSync(join(outDir, "混合.pdf")), "application/pdf");
+    const page0Text = doc.loadPage(0).toStructuredText("").asText();
+    const occurrences = (page0Text.match(/Already Has Text/g) || []).length;
+    assert.equal(occurrences, 1, `已有文字的頁面不應被重複辨識疊加文字：出現 ${occurrences} 次，內容：${page0Text}`);
+    const page1Text = doc.loadPage(1).toStructuredText("").asText();
+    assert.match(page1Text, /Scanned|Content/i, `掃描頁應已被辨識出文字：${page1Text}`);
+  }
+
+  step("批次處理：批次蓋章");
+  const stampBatchDir = join(work, "批次蓋章");
+  mkdirSync(stampBatchDir, { recursive: true });
+  {
+    const doc = new mupdf.PDFDocument();
+    const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, "BT /F1 24 Tf 72 700 Td (Stamp Batch Target) Tj ET"));
+    writeFileSync(join(stampBatchDir, "待蓋章.pdf"), doc.saveToBuffer("").asUint8Array());
+  }
+  // 先在印章庫建立一個常用印章，批次蓋章才有東西可選
+  await menu("stamps");
+  await page.locator(".dialog").waitFor();
+  await page.waitForFunction(() => !document.querySelector('.dialog button.primary')?.disabled, null, { timeout: 5000 });
+  await page.locator(".dialog button", { hasText: "另存到印章庫" }).click();
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
+  await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, stampBatchDir);
+  await menu("batch");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .field button").nth(0).click();
+  await page.waitForFunction(() => /找到 \d+ 個/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator(".dialog .field button").nth(1).click();
+  await page.locator(".dialog .radio", { hasText: "批次蓋章" }).locator("input").check();
+  await page.waitForSelector(".signature-list .signature-item", { timeout: 5000 });
+  await page.locator(".signature-list .signature-item").first().click();
+  await page.locator(".dialog .primary", { hasText: "開始處理" }).click();
+  await page.locator('.dialog:has-text("批次處理結果")').waitFor({ timeout: 30000 });
+  await page.locator(".dialog .primary", { hasText: "確定" }).click();
+  await page.waitForTimeout(300);
+  {
+    const outDir = readdirSync(stampBatchDir).map((n) => join(stampBatchDir, n)).find((p) => statSync(p).isDirectory() && p.includes("蓋章"));
+    assert.ok(outDir, "應建立批次輸出子資料夾");
+    const doc = mupdf.Document.openDocument(readFileSync(join(outDir, "待蓋章.pdf")), "application/pdf");
+    const stampAnnots = doc.loadPage(0).getAnnotations().filter((a) => a.getType() === "Stamp");
+    assert.equal(stampAnnots.length, 1, "批次蓋章後應有 1 個印章註解");
+  }
+
+  step("批次處理：依規則批次塗黑（有文字的檔＋純掃描檔混合）");
+  const redactBatchDir = join(work, "批次塗黑");
+  mkdirSync(redactBatchDir, { recursive: true });
+  {
+    const textDoc = new mupdf.PDFDocument();
+    const font = textDoc.addSimpleFont(new mupdf.Font("Helvetica"));
+    textDoc.insertPage(-1, textDoc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, "BT /F1 14 Tf 72 700 Td (\u7d71\u7de8 04595257 \u8acb\u78ba\u8a8d) Tj ET"));
+    writeFileSync(join(redactBatchDir, "文字檔.pdf"), textDoc.saveToBuffer("").asUint8Array());
+
+    const scanSource = new mupdf.PDFDocument();
+    const scanFont = scanSource.addSimpleFont(new mupdf.Font("Helvetica"));
+    scanSource.insertPage(0, scanSource.addPage([0, 0, 595, 842], 0, { Font: { F1: scanFont } }, "BT /F1 24 Tf 72 700 Td (Scanned Only Page) Tj ET"));
+    const pixmap = scanSource.loadPage(0).toPixmap(mupdf.Matrix.scale(2, 2), mupdf.ColorSpace.DeviceRGB, false);
+    const scanDoc = new mupdf.PDFDocument();
+    const image = scanDoc.addImage(new mupdf.Image(pixmap));
+    scanDoc.insertPage(0, scanDoc.addPage([0, 0, 595, 842], 0, { XObject: { Im0: image } }, "q 595 0 0 842 0 0 cm /Im0 Do Q"));
+    writeFileSync(join(redactBatchDir, "純掃描檔.pdf"), scanDoc.saveToBuffer("").asUint8Array());
+  }
+  await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, redactBatchDir);
+  await menu("batch");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .field button").nth(0).click();
+  await page.waitForFunction(() => /找到 \d+ 個/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator(".dialog .field button").nth(1).click();
+  await page.locator(".dialog .radio", { hasText: "依規則批次塗黑" }).locator("input").check();
+  await page.locator(".dialog .check", { hasText: "統一編號" }).locator("input").check();
+  await page.locator(".dialog .primary", { hasText: "開始處理" }).click();
+  // 應先跳出命中清單確認畫面，列出掃描檔尚未檢查的警告
+  await page.locator(".dialog").filter({ hasText: "依規則批次塗黑" }).waitFor({ timeout: 15000 });
+  const reviewText = await page.locator(".dialog").textContent();
+  assert.ok(/純掃描檔/.test(reviewText) && /第 1 頁/.test(reviewText), `確認畫面應列出純掃描檔尚未檢查的頁面：${reviewText}`);
+  assert.ok(/04595257/.test(reviewText), `確認畫面應列出命中內容：${reviewText}`);
+  await page.locator(".dialog .primary", { hasText: /套用選取的/ }).click();
+  await page.locator('.dialog:has-text("批次處理結果")').waitFor({ timeout: 30000 });
+  const redactResultText = await page.locator(".dialog").textContent();
+  assert.ok(/純掃描檔/.test(redactResultText), `最後結果也應列出純掃描檔尚未檢查：${redactResultText}`);
+  await page.locator(".dialog .primary", { hasText: "確定" }).click();
+  await page.waitForTimeout(300);
+  {
+    const outDir = readdirSync(redactBatchDir).map((n) => join(redactBatchDir, n)).find((p) => statSync(p).isDirectory() && p.includes("批次塗黑"));
+    assert.ok(outDir, "應建立批次輸出子資料夾");
+    const outputs = readdirSync(outDir).filter((n) => n.toLowerCase().endsWith(".pdf"));
+    assert.equal(outputs.length, 1, `只有文字檔有命中，應只輸出 1 個檔案：${outputs.join(", ")}`);
+    const doc = mupdf.Document.openDocument(readFileSync(join(outDir, "文字檔.pdf")), "application/pdf");
+    const text = doc.loadPage(0).toStructuredText("").asText();
+    assert.ok(!text.includes("04595257"), `統編應已永久移除：${text}`);
+  }
+
+  step("批次處理：表格擷取成 Excel");
+  const tableBatchDir = join(work, "批次表格");
+  mkdirSync(tableBatchDir, { recursive: true });
+  {
+    const doc = new mupdf.PDFDocument();
+    const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+    const rows = [["Name", "Amount"], ["Alice", "1,000"], ["Bob", "2,000"]];
+    const ops = rows.map((row, i) => {
+      const y = 700 - i * 24;
+      return `BT /F1 14 Tf 72 ${y} Td (${row[0]}) Tj ET BT /F1 14 Tf 220 ${y} Td (${row[1]}) Tj ET`;
+    }).join("\n");
+    doc.insertPage(0, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, ops));
+    writeFileSync(join(tableBatchDir, "表格檔.pdf"), doc.saveToBuffer("").asUint8Array());
+  }
+  await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, tableBatchDir);
+  await menu("batch");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .field button").nth(0).click();
+  await page.waitForFunction(() => /找到 \d+ 個/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator(".dialog .field button").nth(1).click();
+  await page.locator(".dialog .radio", { hasText: "表格擷取成 Excel" }).locator("input").check();
+  await page.locator(".dialog .primary", { hasText: "開始處理" }).click();
+  await page.locator('.dialog:has-text("批次處理結果")').waitFor({ timeout: 30000 });
+  await page.locator(".dialog .primary", { hasText: "確定" }).click();
+  await page.waitForTimeout(300);
+  {
+    const outDir = readdirSync(tableBatchDir).map((n) => join(tableBatchDir, n)).find((p) => statSync(p).isDirectory() && p.includes("表格擷取"));
+    assert.ok(outDir, "應建立批次輸出子資料夾");
+    const csv = readFileSync(join(outDir, "表格檔.csv"), "utf8");
+    assert.ok(csv.includes("Name,Amount"), `CSV 應包含標題列：${csv}`);
+    assert.ok(csv.includes("Alice,1,000") || csv.includes('Alice,"1,000"'), `CSV 應包含資料列：${csv}`);
+    assert.ok(existsSync(join(outDir, "表格檔.xlsx")), "應輸出 xlsx 檔案");
   }
 
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));

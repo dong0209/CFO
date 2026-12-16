@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { buildGrid, detectColumnBoundaries } from "../src/engine/tableExtract";
+import { buildConfidenceGrid, buildGrid, classifyGrid, detectColumnBoundaries } from "../src/engine/tableExtract";
 import { PdfEngine } from "../src/engine/pdfEngine";
 import { makePdf, makeScannedPdf } from "./helpers";
 import * as mupdf from "mupdf";
@@ -67,5 +67,32 @@ describe("表格擷取：引擎層取出文字行與座標", () => {
     const { hasText, lines } = engine.extractTableLines(id, 0, null);
     expect(hasText).toBe(true);
     expect(lines.length).toBeGreaterThan(0);
+  });
+
+  it("OCR 低信心的文字即使乾淨地解析成數字，表格擷取也要標成低信心，不可自行當作數字使用", () => {
+    const { id } = engine.open(makeScannedPdf());
+    // 模擬辨識出一個「看起來很乾淨」的數字 1,000，但信心值偏低（OCR 常把模糊的 0/O、1/I 搞混）
+    engine.applyOcr(id, 0, [{ text: "1,000", bbox: [72, 690, 140, 710], confidence: 55 }]);
+    const { hasText, lines } = engine.extractTableLines(id, 0, null);
+    expect(hasText).toBe(true);
+    const boundaries = detectColumnBoundaries(lines, null);
+    const textGrid = buildGrid(lines, boundaries);
+    const confidenceGrid = buildConfidenceGrid(lines, boundaries);
+    const classified = classifyGrid(textGrid, confidenceGrid);
+    const cell = classified.flat().find((c) => c.text === "1,000");
+    expect(cell).toBeDefined();
+    // 若沒有套用 OCR 信心值，classifyCellText("1,000") 本身會乾淨解析成數字、信心 high——這裡要確認引擎有把 OCR 信心值傳下去蓋過它
+    expect(cell?.confidence).toBe("low");
+    expect(cell?.kind).toBe("text");
+  });
+
+  it("OCR 高信心的文字維持正常判讀，不會被誤標成低信心", () => {
+    const { id } = engine.open(makeScannedPdf());
+    engine.applyOcr(id, 0, [{ text: "1,000", bbox: [72, 690, 140, 710], confidence: 97 }]);
+    const { lines } = engine.extractTableLines(id, 0, null);
+    const boundaries = detectColumnBoundaries(lines, null);
+    const classified = classifyGrid(buildGrid(lines, boundaries), buildConfidenceGrid(lines, boundaries));
+    const cell = classified.flat().find((c) => c.text === "1,000");
+    expect(cell).toMatchObject({ kind: "number", value: 1000, confidence: "high" });
   });
 });

@@ -1,6 +1,6 @@
 import { indicesFromRanges } from "../engine/pageRanges";
-import { buildCsv, buildGrid, classifyCellText, concatGrids, detectColumnBoundaries } from "../engine/tableExtract";
-import type { CompressLevel, ImageFormat, MergeBookItem, MergeBookOptions, PageNumberOptions, Rect, RedactionRuleDef, SaveOptions, WatermarkOptions } from "../engine/types";
+import { buildConfidenceGrid, buildCsv, buildGrid, classifyGrid, concatGrids, concatParallel, detectColumnBoundaries } from "../engine/tableExtract";
+import type { CompressLevel, ImageFormat, MergeBookItem, MergeBookOptions, PageNumberOptions, Rect, RedactionMatch, RedactionRuleDef, SaveOptions, WatermarkOptions } from "../engine/types";
 import { alertDialog, confirmDialog, hasOpenModal, prompt } from "../components/Modal";
 import { api, type LoadedFile } from "../lib/api";
 import { engine } from "../lib/engine";
@@ -450,6 +450,48 @@ export function cancelBatch() {
   batchCancelRequested = true;
 }
 
+/** 供批次塗黑等獨立流程（不經過 runBatch 的共用迴圈）查詢／重置同一個取消旗標。 */
+export function isBatchCancelRequested(): boolean {
+  return batchCancelRequested;
+}
+
+export function resetBatchCancel() {
+  batchCancelRequested = false;
+}
+
+export interface BatchRedactionFileScan {
+  path: string;
+  name: string;
+  matches: RedactionMatch[];
+  /** 這個檔案裡沒有文字層、尚未檢查的頁面（掃描檔）。 */
+  scannedPages: number[];
+  /** 需要密碼或無法開啟時的錯誤訊息；null 代表成功掃描。 */
+  error: string | null;
+}
+
+/** 批次塗黑的掃描階段：逐一開啟每個檔案，列出命中清單與尚未檢查（沒有文字層）的頁面，不做任何修改。 */
+export async function scanBatchRedactionFiles(files: string[], rules: RedactionRuleDef[]): Promise<BatchRedactionFileScan[]> {
+  const results: BatchRedactionFileScan[] = [];
+  for (const path of files) {
+    const name = baseName(path);
+    try {
+      const file = await api().readFile(path);
+      const opened = await engine.open(file.data);
+      if (opened.needsPassword) {
+        results.push({ path, name, matches: [], scannedPages: [], error: "需要密碼，已略過" });
+        await engine.close(opened.id).catch(() => {});
+        continue;
+      }
+      const { matches, scannedPages } = await engine.findRedactionMatches(opened.id, rules);
+      results.push({ path, name, matches, scannedPages, error: null });
+      await engine.close(opened.id).catch(() => {});
+    } catch (error) {
+      results.push({ path, name, matches: [], scannedPages: [], error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return results;
+}
+
 /**
  * 對多個檔案批次執行同一項操作，輸出到指定資料夾下的子資料夾（不覆蓋原始檔案）。
  * 受密碼保護而無法開啟的檔案會被略過並列在結果中。
@@ -466,25 +508,44 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
   if (op.kind === "merge-files" || op.kind === "merge-book-files") {
     const items: Array<{ data: Uint8Array; password: string | null; title: string }> = [];
     const problems: string[] = [];
-    for (const path of files) {
-      const name = baseName(path);
-      try {
-        const file = await api().readFile(path);
-        const probe = await engine.open(file.data);
-        if (probe.needsPassword) {
-          problems.push(`${name}：需要密碼，已略過`);
-        } else {
-          items.push({ data: file.data, password: null, title: name.replace(/\.pdf$/i, "") });
+    let cancelled = false;
+    setState({ progress: { title: "正在讀取檔案…", done: 0, total: files.length } });
+    try {
+      for (const [index, path] of files.entries()) {
+        if (batchCancelRequested) {
+          cancelled = true;
+          problems.push(`已取消，剩餘 ${files.length - index} 個檔案未讀取，不會輸出任何檔案`);
+          break;
         }
-        await engine.close(probe.id).catch(() => {});
-      } catch (error) {
-        problems.push(`${name}：${error instanceof Error ? error.message : String(error)}`);
+        const name = baseName(path);
+        setState({ progress: { title: `正在讀取：${name}（${index + 1}/${files.length}）`, done: index, total: files.length } });
+        try {
+          const file = await api().readFile(path);
+          const probe = await engine.open(file.data);
+          if (probe.needsPassword) {
+            problems.push(`${name}：需要密碼，已略過`);
+          } else {
+            items.push({ data: file.data, password: null, title: name.replace(/\.pdf$/i, "") });
+          }
+          await engine.close(probe.id).catch(() => {});
+        } catch (error) {
+          problems.push(`${name}：${error instanceof Error ? error.message : String(error)}`);
+        }
       }
+    } finally {
+      setState({ progress: null });
+    }
+    // 取消時絕不輸出不完整的檔案：取消後直接結束，不進行合併、不寫出任何東西
+    if (cancelled) {
+      await alertDialog("批次處理結果", ["已取消，沒有輸出任何檔案。", "", ...problems].join("\n"));
+      return;
     }
     if (!items.length) {
       await alertDialog("批次處理結果", ["沒有可合併的檔案。", "", ...problems].join("\n"));
       return;
     }
+    setState({ progress: { title: "正在合併…", done: items.length, total: items.length } });
+    let resultMessage: string;
     try {
       const id = op.kind === "merge-files"
         ? await engine.merge(items.map((i) => i.data), items.map((i) => i.password))
@@ -495,10 +556,13 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
       const written = await api().writeFiles(outDir, [{ name: `${name}.pdf`, data }]);
       const lines = [`已合併 ${items.length} 個檔案，存成「${baseName(written[0] ?? name)}」。`];
       if (problems.length) lines.push("", ...problems);
-      await alertDialog("批次處理結果", lines.join("\n"));
+      resultMessage = lines.join("\n");
     } catch (error) {
-      await alertDialog("批次處理結果", `合併失敗：${error instanceof Error ? error.message : String(error)}`);
+      resultMessage = `合併失敗：${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      setState({ progress: null });
     }
+    await alertDialog("批次處理結果", resultMessage);
     return;
   }
 
@@ -518,32 +582,6 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
       }
     }
     continuousTotal = sum + runningStart - 1;
-  }
-
-  // 依規則批次塗黑：套用前先掃描所有檔案算出總命中數，請使用者確認後才正式套用（絕不悄悄執行）
-  if (op.kind === "redact") {
-    let totalHits = 0;
-    for (const path of files) {
-      try {
-        const file = await api().readFile(path);
-        const opened = await engine.open(file.data);
-        if (!opened.needsPassword) totalHits += (await engine.findRedactionMatches(opened.id, op.rules)).matches.length;
-        await engine.close(opened.id).catch(() => {});
-      } catch {
-        // 無法開啟的檔案不計入；正式處理階段會再次嘗試並列入結果報告
-      }
-    }
-    if (totalHits === 0) {
-      await alertDialog("依規則批次塗黑", "掃描所有檔案後沒有找到符合規則的內容，不會做任何變更。");
-      return;
-    }
-    const proceed = await confirmDialog(
-      "確認批次塗黑",
-      `掃描 ${files.length} 個檔案，共找到 ${totalHits} 筆符合規則的內容。套用後會從每個檔案永久移除，無法復原，確定要繼續嗎？`,
-      "套用",
-      true,
-    );
-    if (!proceed) return;
   }
 
   let ok = 0;
@@ -591,8 +629,11 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
           const perPageLines = [];
           for (const page of pages) perPageLines.push((await engine.extractTableLines(engineId, page, null)).lines);
           const boundaries = detectColumnBoundaries(perPageLines.flat(), null);
-          const grid = concatGrids(perPageLines.map((lines) => buildGrid(lines, boundaries)), true);
-          const classified = grid.map((row) => row.map(classifyCellText));
+          const textGrids = perPageLines.map((lines) => buildGrid(lines, boundaries));
+          const confidenceGrids = perPageLines.map((lines) => buildConfidenceGrid(lines, boundaries));
+          const grid = concatGrids(textGrids, true);
+          const confidence = concatParallel(confidenceGrids, textGrids, true);
+          const classified = classifyGrid(grid, confidence);
           await api().writeFiles(outDir, [{ name: `${fileStem}.csv`, data: buildCsv(classified) }]);
           await api().writeTableXlsx(outDir, `${fileStem}.xlsx`, classified);
         } else {
@@ -602,12 +643,11 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
           } else if (op.kind === "compress") {
             data = await engine.compress(engineId, op.level, {});
           } else if (op.kind === "ocr") {
-            await ocrPages(engineId, pages, op.language);
+            await ocrPages(engineId, pages, op.language, true);
             data = await engine.save(engineId, {});
           } else if (op.kind === "redact") {
-            const { matches } = await engine.findRedactionMatches(engineId, op.rules);
-            engine.applyRedactionMatches(engineId, matches);
-            data = await engine.save(engineId, {});
+            // 依規則批次塗黑改由 runBatchRedact 處理（需要先讓使用者確認命中清單），不會走到這裡
+            throw new Error("依規則批次塗黑請使用 runBatchRedact");
           } else if (op.kind === "stamp") {
             const [stampW, stampH] = await engine.imageSize(op.data);
             const margin = 36;
