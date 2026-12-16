@@ -126,6 +126,26 @@ export interface PageNumberOptions {
   totalOverride?: number;
 }
 
+export interface MergeBookItem {
+  data: Uint8Array;
+  /** 已驗證過的開啟密碼；不需要密碼則為 null。 */
+  password: string | null;
+  /** 這份文件在合併後的書籤標題，預設取自檔名，可重新命名。 */
+  title: string;
+}
+
+export interface MergeBookOptions {
+  /** 加入一頁封面（置中顯示標題文字）。 */
+  cover: boolean;
+  coverTitle: string;
+  /** 在每個檔案的內容前加入一頁分隔頁（顯示該檔案的標題）。 */
+  dividers: boolean;
+  /** 自動產生目錄頁（檔名＋頁碼，可點擊跳轉）；只會產生一頁，項目過多時可能放不下，屬已知限制。 */
+  toc: boolean;
+  /** 為除封面以外的所有頁面加上連續頁碼（置中於頁面下方）。 */
+  pageNumbers: boolean;
+}
+
 export interface OcrLine {
   text: string;
   /** 頁面座標 */

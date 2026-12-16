@@ -1,5 +1,5 @@
 import { indicesFromRanges } from "../engine/pageRanges";
-import type { CompressLevel, ImageFormat, PageNumberOptions, SaveOptions, WatermarkOptions } from "../engine/types";
+import type { CompressLevel, ImageFormat, MergeBookItem, MergeBookOptions, PageNumberOptions, SaveOptions, WatermarkOptions } from "../engine/types";
 import { alertDialog, confirmDialog, hasOpenModal, prompt } from "../components/Modal";
 import { api, type LoadedFile } from "../lib/api";
 import { engine } from "../lib/engine";
@@ -80,7 +80,7 @@ async function openLoaded(file: LoadedFile) {
   });
 }
 
-async function unlockLoop(id: number, name: string): Promise<string | null> {
+export async function unlockLoop(id: number, name: string): Promise<string | null> {
   let message = `「${name}」受密碼保護，請輸入密碼：`;
   for (;;) {
     const password = await prompt({ title: "需要密碼", message, password: true, confirmText: "開啟" });
@@ -90,7 +90,7 @@ async function unlockLoop(id: number, name: string): Promise<string | null> {
   }
 }
 
-async function addTab(engineId: number, name: string, path: string | null, security: SaveOptions | null, dirty = false) {
+export async function addTab(engineId: number, name: string, path: string | null, security: SaveOptions | null, dirty = false) {
   const info = await engine.info(engineId);
   const tab: DocTab = {
     key: `tab-${++tabCounter}`,
@@ -154,6 +154,14 @@ export async function mergeDialog() {
     }
     const id = await engine.merge(files.map((f) => f.data), passwords);
     await addTab(id, "合併文件.pdf", null, null, true);
+  });
+}
+
+/** 依對話框設定好的順序、標題與封面／分隔頁／目錄／頁碼選項，實際執行合併成冊並開啟結果。 */
+export async function finishMergeBook(items: MergeBookItem[], options: MergeBookOptions): Promise<void> {
+  await guard("合併成冊失敗", async () => {
+    const id = await engine.mergeIntoBook(items, options);
+    await addTab(id, "合併成冊.pdf", null, null, true);
   });
 }
 

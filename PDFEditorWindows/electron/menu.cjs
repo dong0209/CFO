@@ -39,6 +39,7 @@ function buildMenu({ send, recent, openRecent }) {
         { type: "separator" },
         item("從圖片建立 PDF…", "from-images"),
         item("合併多個 PDF…", "merge"),
+        item("合併成冊…", "merge-book"),
         { type: "separator" },
         item("儲存", "save", "CmdOrCtrl+S"),
         item("另存新檔…", "save-as", "CmdOrCtrl+Shift+S"),
@@ -118,6 +119,7 @@ function buildMenu({ send, recent, openRecent }) {
         item("擷取頁面為新 PDF…", "extract-pages"),
         item("分割 PDF…", "split"),
         item("合併多個 PDF…", "merge"),
+        item("合併成冊…", "merge-book"),
       ],
     },
     {

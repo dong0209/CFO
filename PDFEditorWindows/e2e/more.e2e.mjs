@@ -497,6 +497,50 @@ try {
     assert.ok(textOf("文件B.pdf", 2).includes("文件B 05/5"), "檔案 B 最後一頁應為 05/5（總頁數為兩檔案相加）");
   }
 
+  step("合併成冊：封面、分隔頁、目錄、連續頁碼，並保留各檔案書籤");
+  const bookA = join(work, "成冊A.pdf");
+  const bookB = join(work, "成冊B.pdf");
+  {
+    const docA = new mupdf.PDFDocument();
+    const fontA = docA.addSimpleFont(new mupdf.Font("Helvetica"));
+    docA.insertPage(-1, docA.addPage([0, 0, 595, 842], 0, { Font: { F1: fontA } }, "BT /F1 24 Tf 72 700 Td (BookA1) Tj ET"));
+    docA.insertPage(-1, docA.addPage([0, 0, 595, 842], 0, { Font: { F1: fontA } }, "BT /F1 24 Tf 72 700 Td (BookA2) Tj ET"));
+    docA.outlineIterator().insert({ title: "A 章節", uri: docA.formatLinkURI({ type: "Fit", chapter: 0, page: 1, x: 0, y: 0, width: 0, height: 0, zoom: 0 }), open: true });
+    writeFileSync(bookA, docA.saveToBuffer("").asUint8Array());
+    const docB = new mupdf.PDFDocument();
+    const fontB = docB.addSimpleFont(new mupdf.Font("Helvetica"));
+    docB.insertPage(-1, docB.addPage([0, 0, 595, 842], 0, { Font: { F1: fontB } }, "BT /F1 24 Tf 72 700 Td (BookB1) Tj ET"));
+    writeFileSync(bookB, docB.saveToBuffer("").asUint8Array());
+  }
+  await mockOpen([bookA, bookB]);
+  await menu("merge-book");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .check", { hasText: "加入封面" }).locator("input").check();
+  await page.locator(".dialog .field", { hasText: "封面標題" }).locator("input").fill("端對端測試成冊");
+  await page.locator(".dialog .primary", { hasText: "合併" }).click();
+  await waitTabName("合併成冊.pdf");
+  const book = join(work, "成冊.pdf");
+  await saveAs(book);
+  {
+    const doc = mupdf.Document.openDocument(readFileSync(book), "application/pdf");
+    // 封面(1) + 目錄(1) + [分隔(1)+內容(2)] + [分隔(1)+內容(1)] = 7 頁
+    assert.equal(doc.countPages(), 7);
+    const textOf = (i) => doc.loadPage(i).toStructuredText("").asText();
+    assert.ok(textOf(0).includes("端對端測試成冊"), "封面應顯示標題");
+    assert.ok(textOf(1).includes("目錄") && textOf(1).includes("成冊A") && textOf(1).includes("成冊B"), "目錄頁應列出兩個檔名");
+    assert.ok(textOf(2).includes("成冊A"), "第一個檔案的分隔頁應顯示標題");
+    assert.ok(textOf(3).includes("BookA1"));
+    assert.ok(textOf(4).includes("BookA2"));
+    assert.ok(textOf(5).includes("成冊B"), "第二個檔案的分隔頁應顯示標題");
+    assert.ok(textOf(6).includes("BookB1"));
+    assert.ok(/1\s*\/\s*6/.test(textOf(1)), "封面不編號，目錄頁應是第 1 頁（共 6 頁編號）");
+    const outline = doc.loadOutline();
+    assert.deepEqual(outline.map((o) => o.title), ["成冊A", "成冊B"]);
+    assert.equal(outline[0].down?.[0]?.title, "A 章節", "原有書籤應降一層保留");
+    const linkCount = doc.loadPage(1).getLinks().length;
+    assert.equal(linkCount, 2, "目錄頁應有 2 個可點擊連結");
+  }
+
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");

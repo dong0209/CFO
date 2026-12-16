@@ -12,6 +12,7 @@ import { Viewer } from "./components/Viewer";
 import { openDialog } from "./components/dialogs/openDialog";
 import { openImageEditor } from "./components/dialogs/ImageEditorDialog";
 import { BatchDialog } from "./components/dialogs/BatchDialog";
+import { openMergeBook } from "./components/dialogs/MergeBookDialog";
 import { Compare } from "./components/Compare";
 
 registerCommands({
@@ -21,6 +22,7 @@ registerCommands({
   metadata: () => openDialog("metadata"),
   "remove-security": () => removeSecurityDocument(),
   batch: () => showModal<void>((done) => <BatchDialog done={done} />),
+  "merge-book": () => openMergeBook(),
   compare: () => toggleCompare(),
   split: () => openDialog("split"),
   watermark: () => openDialog("watermark"),

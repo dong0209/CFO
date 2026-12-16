@@ -4,7 +4,7 @@ import { cleanFontName, type FontRequest, fontRequestFor, isReliableText, ocrFon
 import { chunk, moveItems, renderPageNumber } from "./pageRanges";
 import { scanText } from "./redaction";
 import type {
-  AnnotInfo, DocInfo, ImageFormat, LinkInfo, MarkupKind, Matrix, OcrLine, OpenResult, OutlineNode,
+  AnnotInfo, DocInfo, ImageFormat, LinkInfo, MarkupKind, Matrix, MergeBookItem, MergeBookOptions, OcrLine, OpenResult, OutlineNode,
   CompressLevel, DocMetadata, ExtractedImage, PageInfo, PageNumberOptions, Point, Quad, Rect, RenderResult, RGB, SaveOptions, SearchHit, ShapeKind,
   EditorPageImage, FontData, ImageEditObject, ImageEditResult,
   RedactionMatch, RedactionRuleDef, RedactionScanResult,
@@ -145,6 +145,94 @@ export class PdfEngine {
     return this.register(target);
   }
 
+  /**
+   * 合併成冊：依序合併多份 PDF，並可選擇加入封面、每份文件前的分隔頁、自動產生的目錄頁（可點擊跳轉）、
+   * 連續頁碼；每份文件原有的書籤會完整保留、降一層放在以該文件標題命名的書籤底下。
+   * 目錄只會產生一頁，文件數量很多時可能放不下，屬已知限制。
+   */
+  mergeIntoBook(items: MergeBookItem[], options: MergeBookOptions): number {
+    const target = new mupdf.PDFDocument();
+    const [pageW, pageH] = A4;
+
+    const sources = items.map((item) => {
+      const source = mupdf.Document.openDocument(item.data, "application/pdf").asPDF();
+      if (!source) throw new Error("不是有效的 PDF 檔案");
+      if (source.needsPassword() && !source.authenticatePassword(item.password ?? "")) throw new Error("需要密碼");
+      return { source, title: item.title, pageCount: source.countPages(), outline: resolveOutlineTree(source) };
+    });
+
+    const addBlankPage = (): mupdf.PDFPage => {
+      const page = target.addPage([0, 0, pageW, pageH], 0, {}, "");
+      target.insertPage(target.countPages(), page);
+      return this.load(target, target.countPages() - 1);
+    };
+
+    const centerText = (page: mupdf.PDFPage, text: string, y: number, size: number) => {
+      const width = this.textWidth(text) * size;
+      const origin = centeredOrigin([pageW / 2, y], width, size, 0);
+      this.appendText(target, page, [{ text, matrix: textMatrix(origin, size) }], [0, 0, 0], 1, false, "mergebook");
+    };
+
+    if (options.cover) centerText(addBlankPage(), options.coverTitle || "合併文件", pageH / 2, 28);
+
+    const tocPage = options.toc ? addBlankPage() : null;
+    const tocLines: Array<{ title: string; page: number }> = [];
+
+    const layout: Array<{ title: string; outline: OutlineNode[]; anchor: number; contentStart: number; pageCount: number }> = [];
+    for (const s of sources) {
+      const dividerPage = options.dividers ? addBlankPage() : null;
+      if (dividerPage) centerText(dividerPage, s.title, pageH / 2, 22);
+      const anchor = dividerPage ? target.countPages() - 1 : target.countPages();
+      const contentStart = target.countPages();
+      graftAll(target, s.source, contentStart);
+      layout.push({ title: s.title, outline: s.outline, anchor, contentStart, pageCount: s.pageCount });
+      tocLines.push({ title: s.title, page: anchor });
+    }
+
+    if (tocPage) {
+      const margin = 56;
+      const lineHeight = 22;
+      const size = 13;
+      centerText(tocPage, "目錄", 80, 22);
+      let y = 120;
+      for (const line of tocLines) {
+        if (y > pageH - margin) break; // 目錄只有一頁，放不下的項目省略（已知限制）
+        const pageLabel = String(line.page + 1);
+        const labelWidth = this.textWidth(pageLabel) * size;
+        this.appendText(target, tocPage, [
+          { text: line.title, matrix: textMatrix([margin, y], size) },
+          { text: pageLabel, matrix: textMatrix([pageW - margin - labelWidth, y], size) },
+        ], [0, 0, 0], 1, false, "mergebook-toc");
+        tocPage.createLink([margin, y - size, pageW - margin, y + size * 0.3], pageUri(target, line.page));
+        y += lineHeight;
+      }
+    }
+
+    const outlineIterator = target.outlineIterator();
+    for (const entry of layout) {
+      appendOutlineSibling(outlineIterator, { title: entry.title, uri: pageUri(target, entry.anchor), open: true });
+      if (entry.outline.length) {
+        outlineIterator.prev();
+        graftOutlineChildren(target, outlineIterator, entry.outline, entry.contentStart);
+      }
+    }
+
+    const id = this.register(target);
+    if (options.pageNumbers) {
+      const startPage = options.cover ? 1 : 0;
+      const pages = Array.from({ length: target.countPages() - startPage }, (_, i) => i + startPage);
+      this.addPageNumbers(id, pages, {
+        template: "{n} / {total}",
+        startAt: 1 - startPage,
+        position: "bottomCenter",
+        fontSize: 10,
+        color: [0, 0, 0],
+        margin: 28,
+      });
+    }
+    return id;
+  }
+
   close(id: number): void {
     this.docs.get(id)?.doc.destroy();
     this.docs.delete(id);
@@ -218,19 +306,7 @@ export class PdfEngine {
   }
 
   private outline(id: number): OutlineNode[] {
-    const doc = this.doc(id);
-    const convert = (items: OutlineItems | undefined): OutlineNode[] =>
-      (items ?? []).map((item) => ({
-        title: item.title ?? "",
-        page: typeof item.page === "number" && item.page >= 0 ? item.page : item.uri ? safeResolve(doc, item.uri) : null,
-        uri: item.uri ?? null,
-        children: convert(item.down),
-      }));
-    try {
-      return convert(doc.loadOutline() ?? []);
-    } catch {
-      return [];
-    }
+    return resolveOutlineTree(this.doc(id));
   }
 
   // MARK: - 渲染與文字
@@ -1510,13 +1586,7 @@ export class PdfEngine {
 
   addBookmark(id: number, title: string, pageIndex: number): void {
     this.op(id, "新增書籤", (doc) => {
-      const iterator = doc.outlineIterator();
-      if (iterator.item() !== null) {
-        while (iterator.next() === mupdf.OutlineIterator.ITERATOR_AT_ITEM) {
-          // 移到最上層的最後面
-        }
-      }
-      iterator.insert({ title, uri: pageUri(doc, pageIndex), open: true });
+      appendOutlineSibling(doc.outlineIterator(), { title, uri: pageUri(doc, pageIndex), open: true });
     });
   }
 
@@ -2575,6 +2645,51 @@ function safeResolve(doc: mupdf.PDFDocument, uri: string): number | null {
   } catch {
     return null;
   }
+}
+
+/** 讀出書籤樹，頁碼一律解析成實際頁面索引（不保留原本的 PDF 物件參照），方便移植到另一份文件。 */
+function resolveOutlineTree(doc: mupdf.PDFDocument): OutlineNode[] {
+  const convert = (items: OutlineItems | undefined): OutlineNode[] =>
+    (items ?? []).map((item) => ({
+      title: item.title ?? "",
+      page: typeof item.page === "number" && item.page >= 0 ? item.page : item.uri ? safeResolve(doc, item.uri) : null,
+      uri: item.uri ?? null,
+      children: convert(item.down),
+    }));
+  try {
+    return convert(doc.loadOutline() ?? []);
+  } catch {
+    return [];
+  }
+}
+
+/** 在書籤迭代器目前的層級最後面加入一個項目（若此層級還是空的就直接插入成為第一個）。 */
+function appendOutlineSibling(iterator: mupdf.OutlineIterator, item: { title: string; uri: string; open: boolean }) {
+  if (iterator.item() !== null) {
+    while (iterator.next() === mupdf.OutlineIterator.ITERATOR_AT_ITEM) {
+      // 移到這一層的最後面
+    }
+  }
+  iterator.insert(item);
+}
+
+/**
+ * 把書籤樹搬到 `target` 文件、目前游標所在項目的子層級之下，頁碼一律加上 `pageOffset`（降一層、保留原本結構）。
+ * 呼叫前游標必須停在「父項目」本身（`insert` 之後要先呼叫一次 `prev()` 才會停在剛插入的項目上，
+ * 因為 `insert` 完游標會停在插入點之後，而非新項目上，這是這個 API 的既有行為）。
+ */
+function graftOutlineChildren(target: mupdf.PDFDocument, iterator: mupdf.OutlineIterator, nodes: OutlineNode[], pageOffset: number) {
+  if (!nodes.length) return;
+  const status = iterator.down();
+  if (status !== mupdf.OutlineIterator.ITERATOR_AT_ITEM && status !== mupdf.OutlineIterator.ITERATOR_AT_EMPTY) return;
+  for (const node of nodes) {
+    appendOutlineSibling(iterator, { title: node.title, uri: node.page !== null ? pageUri(target, pageOffset + node.page) : "", open: true });
+    if (node.children.length) {
+      iterator.prev();
+      graftOutlineChildren(target, iterator, node.children, pageOffset);
+    }
+  }
+  iterator.up();
 }
 
 function pageUri(doc: mupdf.PDFDocument, pageIndex: number): string {
