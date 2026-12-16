@@ -239,6 +239,24 @@ describe("搜尋、書籤、表單與存檔", () => {
     expect(outline.map((o) => o.title)).toEqual(["附錄"]);
   });
 
+  it("依最上層書籤分割：每個書籤到下一個書籤前一頁為一個檔案，沒涵蓋第 0 頁時自動補上", () => {
+    const { id } = engine.open(makePdf(5));
+    engine.addBookmark(id, "第二章", 1);
+    engine.addBookmark(id, "第四章", 3);
+    const parts = engine.splitByBookmarks(id);
+    expect(parts).toHaveLength(3);
+    expect(texts(engine, engine.open(parts[0]).id)).toEqual(["Page 1"]);
+    expect(texts(engine, engine.open(parts[1]).id)).toEqual(["Page 2", "Page 3"]);
+    expect(texts(engine, engine.open(parts[2]).id)).toEqual(["Page 4", "Page 5"]);
+  });
+
+  it("沒有書籤時，依最上層書籤分割會回傳整份文件作為單一檔案", () => {
+    const { id } = engine.open(makePdf(2));
+    const parts = engine.splitByBookmarks(id);
+    expect(parts).toHaveLength(1);
+    expect(texts(engine, engine.open(parts[0]).id)).toEqual(["Page 1", "Page 2"]);
+  });
+
   it("填寫表單（文字、核取方塊、下拉選單），存檔後保留並可平面化", () => {
     const { id } = engine.open(formPdf());
     const [text, check, choice] = engine.widgets(id, 0);

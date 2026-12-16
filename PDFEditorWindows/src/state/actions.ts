@@ -1,8 +1,10 @@
 import { indicesFromRanges } from "../engine/pageRanges";
-import type { CompressLevel, ImageFormat, MergeBookItem, MergeBookOptions, PageNumberOptions, SaveOptions, WatermarkOptions } from "../engine/types";
+import { buildCsv, buildGrid, classifyCellText, concatGrids, detectColumnBoundaries } from "../engine/tableExtract";
+import type { CompressLevel, ImageFormat, MergeBookItem, MergeBookOptions, PageNumberOptions, Rect, RedactionRuleDef, SaveOptions, WatermarkOptions } from "../engine/types";
 import { alertDialog, confirmDialog, hasOpenModal, prompt } from "../components/Modal";
 import { api, type LoadedFile } from "../lib/api";
 import { engine } from "../lib/engine";
+import { type OcrLanguage, ocrPages } from "../lib/ocr";
 import {
   type DocTab, type FitMode, type Layout, type Tool, TOOL_DEFAULT_COLORS,
   activeTab, getState, getTab, setState, toast, updateTab,
@@ -417,7 +419,14 @@ export type BatchOp =
   | { kind: "compress"; level: CompressLevel }
   | { kind: "watermark"; options: WatermarkOptions }
   | { kind: "page-numbers"; options: PageNumberOptions; continuous: boolean }
-  | { kind: "images"; format: ImageFormat; dpi: number };
+  | { kind: "images"; format: ImageFormat; dpi: number }
+  | { kind: "ocr"; language: OcrLanguage }
+  | { kind: "split-bookmark" }
+  | { kind: "stamp"; data: Uint8Array; opacity: number; angle: number }
+  | { kind: "redact"; rules: RedactionRuleDef[] }
+  | { kind: "table-extract" }
+  | { kind: "merge-files"; outputName: string }
+  | { kind: "merge-book-files"; outputName: string; options: MergeBookOptions };
 
 const BATCH_OP_TITLES: Record<BatchOp["kind"], string> = {
   "remove-security": "移除密碼與限制",
@@ -425,7 +434,21 @@ const BATCH_OP_TITLES: Record<BatchOp["kind"], string> = {
   watermark: "加入浮水印",
   "page-numbers": "加入頁碼",
   images: "轉為圖片",
+  ocr: "文字辨識",
+  "split-bookmark": "依書籤分割",
+  stamp: "蓋章",
+  redact: "依規則批次塗黑",
+  "table-extract": "表格擷取成 Excel",
+  "merge-files": "合併成一份",
+  "merge-book-files": "合併成冊",
 };
+
+let batchCancelRequested = false;
+
+/** 要求目前正在執行的批次處理在下一個檔案開始前停止；已處理完成的檔案不會回復。 */
+export function cancelBatch() {
+  batchCancelRequested = true;
+}
 
 /**
  * 對多個檔案批次執行同一項操作，輸出到指定資料夾下的子資料夾（不覆蓋原始檔案）。
@@ -433,9 +456,51 @@ const BATCH_OP_TITLES: Record<BatchOp["kind"], string> = {
  */
 export async function runBatch(files: string[], outputRoot: string, op: BatchOp): Promise<void> {
   if (!files.length) return;
+  batchCancelRequested = false;
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "").replace(/(\d{8})(\d{4})/, "$1-$2");
   const outDir = await guard("無法建立輸出資料夾", () => api().ensureFolder(outputRoot, `${BATCH_OP_TITLES[op.kind]} ${stamp}`));
   if (!outDir) return;
+
+  // 合併成一份／合併成冊：所有檔案併成單一輸出，與其餘「逐一處理、各自輸出」的批次操作結構不同，獨立處理。
+  // 受密碼保護的檔案在批次情境下直接略過（與其餘批次操作一致），不像單一文件的合併對話框會互動式詢問密碼。
+  if (op.kind === "merge-files" || op.kind === "merge-book-files") {
+    const items: Array<{ data: Uint8Array; password: string | null; title: string }> = [];
+    const problems: string[] = [];
+    for (const path of files) {
+      const name = baseName(path);
+      try {
+        const file = await api().readFile(path);
+        const probe = await engine.open(file.data);
+        if (probe.needsPassword) {
+          problems.push(`${name}：需要密碼，已略過`);
+        } else {
+          items.push({ data: file.data, password: null, title: name.replace(/\.pdf$/i, "") });
+        }
+        await engine.close(probe.id).catch(() => {});
+      } catch (error) {
+        problems.push(`${name}：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (!items.length) {
+      await alertDialog("批次處理結果", ["沒有可合併的檔案。", "", ...problems].join("\n"));
+      return;
+    }
+    try {
+      const id = op.kind === "merge-files"
+        ? await engine.merge(items.map((i) => i.data), items.map((i) => i.password))
+        : await engine.mergeIntoBook(items, op.options);
+      const data = await engine.save(id, {});
+      await engine.close(id).catch(() => {});
+      const name = op.outputName.trim().replace(/\.pdf$/i, "") || "合併文件";
+      const written = await api().writeFiles(outDir, [{ name: `${name}.pdf`, data }]);
+      const lines = [`已合併 ${items.length} 個檔案，存成「${baseName(written[0] ?? name)}」。`];
+      if (problems.length) lines.push("", ...problems);
+      await alertDialog("批次處理結果", lines.join("\n"));
+    } catch (error) {
+      await alertDialog("批次處理結果", `合併失敗：${error instanceof Error ? error.message : String(error)}`);
+    }
+    return;
+  }
 
   // 跨檔案連續編號：先開啟每個檔案一次取得頁數算出總頁數，再於正式處理時依序往後接續頁碼
   let runningStart = op.kind === "page-numbers" ? op.options.startAt : 0;
@@ -455,13 +520,45 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
     continuousTotal = sum + runningStart - 1;
   }
 
+  // 依規則批次塗黑：套用前先掃描所有檔案算出總命中數，請使用者確認後才正式套用（絕不悄悄執行）
+  if (op.kind === "redact") {
+    let totalHits = 0;
+    for (const path of files) {
+      try {
+        const file = await api().readFile(path);
+        const opened = await engine.open(file.data);
+        if (!opened.needsPassword) totalHits += (await engine.findRedactionMatches(opened.id, op.rules)).matches.length;
+        await engine.close(opened.id).catch(() => {});
+      } catch {
+        // 無法開啟的檔案不計入；正式處理階段會再次嘗試並列入結果報告
+      }
+    }
+    if (totalHits === 0) {
+      await alertDialog("依規則批次塗黑", "掃描所有檔案後沒有找到符合規則的內容，不會做任何變更。");
+      return;
+    }
+    const proceed = await confirmDialog(
+      "確認批次塗黑",
+      `掃描 ${files.length} 個檔案，共找到 ${totalHits} 筆符合規則的內容。套用後會從每個檔案永久移除，無法復原，確定要繼續嗎？`,
+      "套用",
+      true,
+    );
+    if (!proceed) return;
+  }
+
   let ok = 0;
   let skipped = 0;
   let failed = 0;
+  let cancelled = 0;
   const problems: string[] = [];
   setState({ progress: { title: "批次處理中…", done: 0, total: files.length } });
   try {
     for (const [index, path] of files.entries()) {
+      if (batchCancelRequested) {
+        cancelled = files.length - index;
+        problems.push(`已取消，剩餘 ${cancelled} 個檔案未處理`);
+        break;
+      }
       const name = baseName(path);
       const fileStem = name.replace(/\.pdf$/i, "");
       setState({ progress: { title: `處理中：${name}（${index + 1}/${files.length}）`, done: index, total: files.length } });
@@ -486,12 +583,42 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
             images.push({ name: `${fileStem}-${String(page + 1).padStart(digits, "0")}.${ext}`, data });
           }
           await api().writeFiles(outDir, images);
+        } else if (op.kind === "split-bookmark") {
+          const parts = await engine.splitByBookmarks(engineId);
+          const digits = String(parts.length).length;
+          await api().writeFiles(outDir, parts.map((data, i) => ({ name: `${fileStem}-${String(i + 1).padStart(digits, "0")}.pdf`, data })));
+        } else if (op.kind === "table-extract") {
+          const perPageLines = [];
+          for (const page of pages) perPageLines.push((await engine.extractTableLines(engineId, page, null)).lines);
+          const boundaries = detectColumnBoundaries(perPageLines.flat(), null);
+          const grid = concatGrids(perPageLines.map((lines) => buildGrid(lines, boundaries)), true);
+          const classified = grid.map((row) => row.map(classifyCellText));
+          await api().writeFiles(outDir, [{ name: `${fileStem}.csv`, data: buildCsv(classified) }]);
+          await api().writeTableXlsx(outDir, `${fileStem}.xlsx`, classified);
         } else {
           let data: Uint8Array;
           if (op.kind === "remove-security") {
             data = await engine.removeSecurity(engineId);
           } else if (op.kind === "compress") {
             data = await engine.compress(engineId, op.level, {});
+          } else if (op.kind === "ocr") {
+            await ocrPages(engineId, pages, op.language);
+            data = await engine.save(engineId, {});
+          } else if (op.kind === "redact") {
+            const { matches } = await engine.findRedactionMatches(engineId, op.rules);
+            engine.applyRedactionMatches(engineId, matches);
+            data = await engine.save(engineId, {});
+          } else if (op.kind === "stamp") {
+            const [stampW, stampH] = await engine.imageSize(op.data);
+            const margin = 36;
+            for (const page of pages) {
+              const pageInfo = (await engine.info(engineId)).pages[page];
+              const width = Math.min(160, pageInfo.width * 0.3);
+              const height = (width * stampH) / Math.max(1, stampW);
+              const rect: Rect = [pageInfo.width - margin - width, pageInfo.height - margin - height, pageInfo.width - margin, pageInfo.height - margin];
+              await engine.addStamp(engineId, [page], rect, op.data, op.opacity, op.angle);
+            }
+            data = await engine.save(engineId, {});
           } else {
             if (op.kind === "watermark") {
               await engine.addWatermark(engineId, pages, op.options);
@@ -521,6 +648,7 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
   const lines = [`完成 ${ok} 個檔案，已存到「${baseName(outDir)}」資料夾。`];
   if (skipped) lines.push(`略過 ${skipped} 個（需要密碼）`);
   if (failed) lines.push(`失敗 ${failed} 個`);
+  if (cancelled) lines.push(`已取消，${cancelled} 個檔案未處理`);
   if (problems.length) lines.push("", ...problems.slice(0, 12));
   if (problems.length > 12) lines.push(`…等共 ${problems.length} 項`);
   await alertDialog("批次處理結果", lines.join("\n"));

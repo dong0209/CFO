@@ -588,6 +588,80 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
+  step("批次處理：合併成一份");
+  const mergeBatchDir = join(work, "批次合併");
+  mkdirSync(mergeBatchDir, { recursive: true });
+  {
+    const docA = new mupdf.PDFDocument();
+    const fontA = docA.addSimpleFont(new mupdf.Font("Helvetica"));
+    docA.insertPage(-1, docA.addPage([0, 0, 595, 842], 0, { Font: { F1: fontA } }, "BT /F1 24 Tf 72 700 Td (BatchA) Tj ET"));
+    writeFileSync(join(mergeBatchDir, "檔案A.pdf"), docA.saveToBuffer("").asUint8Array());
+    const docB = new mupdf.PDFDocument();
+    const fontB = docB.addSimpleFont(new mupdf.Font("Helvetica"));
+    docB.insertPage(-1, docB.addPage([0, 0, 595, 842], 0, { Font: { F1: fontB } }, "BT /F1 24 Tf 72 700 Td (BatchB) Tj ET"));
+    writeFileSync(join(mergeBatchDir, "檔案B.pdf"), docB.saveToBuffer("").asUint8Array());
+  }
+  await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, mergeBatchDir);
+  await menu("batch");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .field button").nth(0).click();
+  await page.waitForFunction(() => /找到 \d+ 個/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator(".dialog .field button").nth(1).click();
+  await page.locator(".dialog .radio", { hasText: "合併成一份" }).locator("input").check();
+  await page.locator(".dialog .field", { hasText: "輸出檔名" }).locator("input").fill("批次合併結果");
+  await page.locator(".dialog .primary", { hasText: "開始處理" }).click();
+  await page.locator('.dialog:has-text("批次處理結果")').waitFor({ timeout: 30000 });
+  const mergeBatchResult = await page.locator(".dialog").textContent();
+  assert.ok(/已合併 2 個檔案/.test(mergeBatchResult), `批次合併應回報已合併 2 個檔案：${mergeBatchResult}`);
+  await page.locator(".dialog .primary", { hasText: "確定" }).click();
+  await page.waitForTimeout(300);
+  {
+    const outDir = readdirSync(mergeBatchDir).map((n) => join(mergeBatchDir, n)).find((p) => statSync(p).isDirectory() && p.includes("合併成一份"));
+    assert.ok(outDir, "應建立批次輸出子資料夾");
+    const doc = mupdf.Document.openDocument(readFileSync(join(outDir, "批次合併結果.pdf")), "application/pdf");
+    assert.equal(doc.countPages(), 2);
+    assert.ok(doc.loadPage(0).toStructuredText("").asText().includes("BatchA"));
+    assert.ok(doc.loadPage(1).toStructuredText("").asText().includes("BatchB"));
+  }
+
+  step("批次處理：依書籤分割");
+  const splitBatchDir = join(work, "批次分割");
+  mkdirSync(splitBatchDir, { recursive: true });
+  {
+    const doc = new mupdf.PDFDocument();
+    const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+    for (let i = 1; i <= 4; i++) doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, `BT /F1 24 Tf 72 700 Td (Sec${i}) Tj ET`));
+    const outlineIt = doc.outlineIterator();
+    outlineIt.insert({ title: "第一節", uri: doc.formatLinkURI({ type: "Fit", chapter: 0, page: 0, x: 0, y: 0, width: 0, height: 0, zoom: 0 }), open: true });
+    outlineIt.insert({ title: "第二節", uri: doc.formatLinkURI({ type: "Fit", chapter: 0, page: 2, x: 0, y: 0, width: 0, height: 0, zoom: 0 }), open: true });
+    writeFileSync(join(splitBatchDir, "待分割.pdf"), doc.saveToBuffer("").asUint8Array());
+  }
+  await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, splitBatchDir);
+  await menu("batch");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .field button").nth(0).click();
+  await page.waitForFunction(() => /找到 \d+ 個/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator(".dialog .field button").nth(1).click();
+  await page.locator(".dialog .radio", { hasText: "依書籤分割" }).locator("input").check();
+  await page.locator(".dialog .primary", { hasText: "開始處理" }).click();
+  await page.locator('.dialog:has-text("批次處理結果")').waitFor({ timeout: 30000 });
+  const splitBatchResult = await page.locator(".dialog").textContent();
+  assert.ok(/完成 1 個檔案/.test(splitBatchResult), `批次分割應回報完成 1 個檔案：${splitBatchResult}`);
+  await page.locator(".dialog .primary", { hasText: "確定" }).click();
+  await page.waitForTimeout(300);
+  {
+    const outDir = readdirSync(splitBatchDir).map((n) => join(splitBatchDir, n)).find((p) => statSync(p).isDirectory() && p.includes("依書籤分割"));
+    assert.ok(outDir, "應建立批次輸出子資料夾");
+    const outputs = readdirSync(outDir).filter((n) => n.toLowerCase().endsWith(".pdf")).sort();
+    assert.equal(outputs.length, 2, `依書籤分割應輸出 2 個檔案：${outputs.join(", ")}`);
+    const first = mupdf.Document.openDocument(readFileSync(join(outDir, outputs[0])), "application/pdf");
+    const second = mupdf.Document.openDocument(readFileSync(join(outDir, outputs[1])), "application/pdf");
+    assert.equal(first.countPages(), 2, "第一節應為 2 頁");
+    assert.equal(second.countPages(), 2, "第二節應為 2 頁");
+    assert.ok(first.loadPage(0).toStructuredText("").asText().includes("Sec1"));
+    assert.ok(second.loadPage(0).toStructuredText("").asText().includes("Sec3"));
+  }
+
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./lib/api";
 import { engineReady } from "./lib/engine";
 import {
-  deleteSelectedAnnotation, goToPage, handleCloseRequest, openPaths, refreshRecent, registerCommands, removeSecurityDocument, runCommand, selectTool, toggleCompare,
+  cancelBatch, deleteSelectedAnnotation, goToPage, handleCloseRequest, openPaths, refreshRecent, registerCommands, removeSecurityDocument, runCommand, selectTool, toggleCompare,
 } from "./state/actions";
 import { activeTab, setState, updateTab, useActiveTab, useStore } from "./state/store";
 import { StatusBar, TabBar, Toolbar, TOOL_KEYS, Welcome } from "./components/Chrome";
@@ -173,6 +173,10 @@ export function App() {
             <span className="muted small">
               {progress.done} / {progress.total}
             </span>
+            <div className="row">
+              <span className="spacer" />
+              <button onClick={cancelBatch}>取消</button>
+            </div>
           </div>
         </div>
       )}

@@ -1,6 +1,9 @@
-import { useState } from "react";
-import type { CompressLevel, ImageFormat } from "../../engine/types";
+import { useEffect, useState } from "react";
+import { REDACTION_PRESETS, type RedactionPresetId } from "../../engine/redaction";
+import type { CompressLevel, ImageFormat, RedactionRuleDef } from "../../engine/types";
 import { api } from "../../lib/api";
+import type { OcrLanguage } from "../../lib/ocr";
+import { OCR_LANGUAGES, lastOcrLanguage } from "../../lib/ocr";
 import { type BatchOp, baseName, runBatch } from "../../state/actions";
 import { hexToRgb } from "../../state/store";
 import { Dialog } from "../Modal";
@@ -15,6 +18,13 @@ const OPS: Array<{ id: OpKind; label: string; hint: string }> = [
   { id: "watermark", label: "加入浮水印", hint: "在每一頁加上文字浮水印" },
   { id: "page-numbers", label: "加入頁碼", hint: "在每一頁下方加上頁碼" },
   { id: "images", label: "轉為圖片", hint: "每一頁輸出成一張 PNG 或 JPEG" },
+  { id: "ocr", label: "文字辨識（OCR）", hint: "讓掃描檔可以搜尋、選取文字" },
+  { id: "split-bookmark", label: "依書籤分割", hint: "依每份文件最上層的書籤切成多個檔案" },
+  { id: "stamp", label: "批次蓋章", hint: "把印章庫中選定的印章蓋到每個檔案所有頁面的右下角" },
+  { id: "redact", label: "依規則批次塗黑", hint: "掃描所有檔案、確認命中數量後，永久移除符合規則的內容" },
+  { id: "table-extract", label: "表格擷取成 Excel", hint: "每個檔案輸出對應的 .xlsx 與 .csv" },
+  { id: "merge-files", label: "合併成一份", hint: "把所有檔案依資料夾列出的順序合併成單一 PDF" },
+  { id: "merge-book-files", label: "合併成冊", hint: "合併並加上封面、分隔頁、目錄與連續頁碼" },
 ];
 
 const COMPRESS_LABELS: Array<[CompressLevel, string]> = [
@@ -37,6 +47,26 @@ export function BatchDialog({ done }: { done: Done }) {
   const [continuous, setContinuous] = useState(false);
   const [format, setFormat] = useState<ImageFormat>("png");
   const [dpi, setDpi] = useState(150);
+  const [language, setLanguage] = useState<OcrLanguage>(lastOcrLanguage());
+  const [stamps, setStamps] = useState<Array<{ id: string; data: Uint8Array; url: string }>>([]);
+  const [stampId, setStampId] = useState<string | null>(null);
+  const [stampOpacity, setStampOpacity] = useState(90);
+  const [stampAngle, setStampAngle] = useState(0);
+  const [presets, setPresets] = useState<Set<RedactionPresetId>>(new Set());
+  const [keywords, setKeywords] = useState("");
+  const [customPattern, setCustomPattern] = useState("");
+  const [mergeName, setMergeName] = useState("合併文件");
+  const [bookCover, setBookCover] = useState(false);
+  const [bookDividers, setBookDividers] = useState(true);
+  const [bookToc, setBookToc] = useState(true);
+  const [bookPageNumbers, setBookPageNumbers] = useState(true);
+
+  useEffect(() => {
+    if (op !== "stamp") return;
+    api().stamps.list().then((list) => {
+      setStamps(list.map((s) => ({ id: s.id, data: s.data, url: URL.createObjectURL(new Blob([s.data as BlobPart], { type: "image/png" })) })));
+    });
+  }, [op]);
 
   const pickSource = async () => {
     const folder = await api().chooseFolder("選擇要批次處理的資料夾");
@@ -52,6 +82,14 @@ export function BatchDialog({ done }: { done: Done }) {
     if (folder) setOutputRoot(folder);
   };
 
+  const redactionRules = (): RedactionRuleDef[] => {
+    const rules: RedactionRuleDef[] = [];
+    for (const p of REDACTION_PRESETS) if (presets.has(p.id)) rules.push({ id: `preset-${p.id}`, kind: "preset", presetId: p.id, label: p.label });
+    keywords.split(/[,\n，、]/).map((k) => k.trim()).filter(Boolean).forEach((k, i) => rules.push({ id: `kw-${i}`, kind: "keyword", keyword: k, label: `關鍵字「${k}」` }));
+    if (customPattern.trim()) rules.push({ id: "custom", kind: "regex", pattern: customPattern.trim(), label: "自訂規則" });
+    return rules;
+  };
+
   const build = (): BatchOp => {
     switch (op) {
       case "compress":
@@ -62,12 +100,34 @@ export function BatchDialog({ done }: { done: Done }) {
         return { kind: "page-numbers", options: { template: template || "{n}", startAt, position: "bottomCenter", fontSize: 10, color: hexToRgb("#000000"), margin: 28 }, continuous };
       case "images":
         return { kind: "images", format, dpi };
+      case "ocr":
+        return { kind: "ocr", language };
+      case "split-bookmark":
+        return { kind: "split-bookmark" };
+      case "stamp": {
+        const stamp = stamps.find((s) => s.id === stampId);
+        return { kind: "stamp", data: stamp?.data ?? new Uint8Array(), opacity: stampOpacity / 100, angle: stampAngle };
+      }
+      case "redact":
+        return { kind: "redact", rules: redactionRules() };
+      case "table-extract":
+        return { kind: "table-extract" };
+      case "merge-files":
+        return { kind: "merge-files", outputName: mergeName };
+      case "merge-book-files":
+        return { kind: "merge-book-files", outputName: mergeName, options: { cover: bookCover, coverTitle: mergeName, dividers: bookDividers, toc: bookToc, pageNumbers: bookPageNumbers } };
       default:
         return { kind: "remove-security" };
     }
   };
 
-  const ready = files.length > 0 && !!outputRoot && (op !== "watermark" || watermarkText.trim().length > 0);
+  const ready =
+    files.length > 0 &&
+    !!outputRoot &&
+    (op !== "watermark" || watermarkText.trim().length > 0) &&
+    (op !== "stamp" || !!stampId) &&
+    (op !== "redact" || redactionRules().length > 0) &&
+    ((op !== "merge-files" && op !== "merge-book-files") || mergeName.trim().length > 0);
 
   return (
     <Dialog
@@ -79,6 +139,7 @@ export function BatchDialog({ done }: { done: Done }) {
         done();
         runBatch(files, outputRoot!, build());
       }}
+      width={560}
     >
       <div className="field">
         <span>來源資料夾</span>
@@ -147,6 +208,103 @@ export function BatchDialog({ done }: { done: Done }) {
           <label className="field">
             <span>解析度（dpi）</span>
             <input type="number" min={72} max={600} value={dpi} onChange={(e) => setDpi(Math.min(600, Math.max(72, Number(e.target.value) || 150)))} />
+          </label>
+        </>
+      )}
+      {op === "ocr" && (
+        <label className="field">
+          <span>語言</span>
+          <select value={language} onChange={(e) => setLanguage(e.target.value as OcrLanguage)}>
+            {OCR_LANGUAGES.map(([id, label]) => (
+              <option key={id} value={id}>{label}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {op === "split-bookmark" && <p className="hint">每個檔案依最上層書籤的頁面切成多個檔案；沒有書籤的檔案會整份輸出成一個檔案。</p>}
+      {op === "stamp" && (
+        <>
+          {stamps.length === 0 ? (
+            <p className="hint">印章庫是空的，請先用「工具 ▸ 印章與戳記庫」建立常用印章。</p>
+          ) : (
+            <div className="signature-list">
+              {stamps.map((s) => (
+                <button key={s.id} className={`signature-item ${stampId === s.id ? "active" : ""}`} onClick={() => setStampId(s.id)}>
+                  <img src={s.url} alt="印章" />
+                </button>
+              ))}
+            </div>
+          )}
+          <label className="field">
+            <span>透明度</span>
+            <input type="range" min={10} max={100} value={stampOpacity} onChange={(e) => setStampOpacity(Number(e.target.value))} />
+            <output>{stampOpacity}%</output>
+          </label>
+          <label className="field">
+            <span>角度</span>
+            <input type="range" min={-45} max={45} value={stampAngle} onChange={(e) => setStampAngle(Number(e.target.value))} />
+            <output>{stampAngle}°</output>
+          </label>
+          <p className="hint">蓋在每一頁的右下角，大小依頁面寬度自動調整。</p>
+        </>
+      )}
+      {op === "redact" && (
+        <>
+          {REDACTION_PRESETS.map((p) => (
+            <label key={p.id} className="check">
+              <input
+                type="checkbox"
+                checked={presets.has(p.id)}
+                onChange={(e) =>
+                  setPresets((prev) => {
+                    const next = new Set(prev);
+                    if (e.target.checked) next.add(p.id);
+                    else next.delete(p.id);
+                    return next;
+                  })
+                }
+              />
+              <span><strong>{p.label}</strong> <span className="muted small">{p.hint}</span></span>
+            </label>
+          ))}
+          <label className="field">
+            <span>關鍵字</span>
+            <textarea rows={2} value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="以逗號或換行分隔多個關鍵字" />
+          </label>
+          <label className="field">
+            <span>自訂正規表達式</span>
+            <input value={customPattern} onChange={(e) => setCustomPattern(e.target.value)} />
+          </label>
+          <p className="hint">套用前會先掃描所有檔案、列出總命中數請你確認，確認後才會永久移除，不會悄悄執行。</p>
+        </>
+      )}
+      {op === "table-extract" && <p className="hint">每個檔案會輸出整份文件的表格內容，合併多頁時自動移除重複出現的標題列；沒有文字層的頁面（掃描檔）內容會是空的，建議先用「文字辨識（OCR）」批次處理過一次。</p>}
+      {(op === "merge-files" || op === "merge-book-files") && (
+        <>
+          <label className="field">
+            <span>輸出檔名</span>
+            <input value={mergeName} onChange={(e) => setMergeName(e.target.value)} />
+          </label>
+          <p className="hint">依資料夾列出的檔案順序合併；受密碼保護的檔案會略過。</p>
+        </>
+      )}
+      {op === "merge-book-files" && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={bookCover} onChange={(e) => setBookCover(e.target.checked)} />
+            加入封面
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={bookDividers} onChange={(e) => setBookDividers(e.target.checked)} />
+            每份文件前加入分隔頁
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={bookToc} onChange={(e) => setBookToc(e.target.checked)} />
+            自動產生目錄頁
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={bookPageNumbers} onChange={(e) => setBookPageNumbers(e.target.checked)} />
+            加入連續頁碼
           </label>
         </>
       )}

@@ -850,6 +850,15 @@ export class PdfEngine {
     return this.split(id, chunk(this.doc(id).countPages(), perFile));
   }
 
+  /** 依最上層書籤（大綱）切割：每個頂層書籤的頁面到下一個頂層書籤前一頁為一個檔案。沒有書籤時整份文件算一個檔案。 */
+  splitByBookmarks(id: number): Uint8Array[] {
+    const total = this.doc(id).countPages();
+    const starts = [...new Set(this.outline(id).map((n) => n.page).filter((p): p is number => p !== null && p >= 0 && p < total))].sort((a, b) => a - b);
+    if (starts[0] !== 0) starts.unshift(0);
+    const ranges: Array<[number, number]> = starts.map((start, i) => [start, i + 1 < starts.length ? starts[i + 1] - 1 : total - 1]);
+    return this.split(id, ranges);
+  }
+
   // MARK: - 浮水印、頁碼、OCR 文字層
 
   addWatermark(id: number, pages: number[], options: WatermarkOptions): void {
