@@ -27,6 +27,7 @@ registerCommands({
   "page-numbers": () => openDialog("page-numbers"),
   signatures: () => openDialog("signatures"),
   ocr: () => openDialog("ocr"),
+  "redaction-rules": () => openDialog("redaction-rules"),
   "image-edit": () => openImageEditor(),
   shortcuts: () => openDialog("shortcuts"),
   about: () => openDialog("about"),

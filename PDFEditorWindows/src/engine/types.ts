@@ -149,6 +149,48 @@ export interface DocMetadata {
   producer: string;
 }
 
+// MARK: - 依規則批次塗黑
+
+export type RedactionPresetId = "idNumber" | "businessId" | "bankAccount" | "phone" | "email" | "amount";
+export type RedactionRuleKind = "preset" | "keyword" | "regex";
+
+export interface RedactionRuleDef {
+  id: string;
+  kind: RedactionRuleKind;
+  label: string;
+  presetId?: RedactionPresetId;
+  keyword?: string;
+  pattern?: string;
+}
+
+export type RedactionMatchSource = "text" | "annotation" | "widget" | "bookmark" | "metadata";
+
+export interface RedactionMatch {
+  id: string;
+  ruleId: string;
+  ruleLabel: string;
+  source: RedactionMatchSource;
+  /** 頁碼（0 起算）；書籤／中繼資料命中沒有對應頁面時為 null */
+  page: number | null;
+  /** 命中的原始文字 */
+  text: string;
+  /** 前後文或來源說明 */
+  context: string;
+  /** 頁面座標外框，供預覽；書籤／中繼資料命中沒有外框時為 null */
+  rect: Rect | null;
+  /** 註解或表單欄位的識別碼 */
+  refId: number | null;
+  /** 書籤在大綱中的路徑 */
+  bookmarkPath: number[] | null;
+  metadataField: keyof DocMetadata | null;
+}
+
+export interface RedactionScanResult {
+  matches: RedactionMatch[];
+  /** 沒有文字層（可能是掃描頁，尚未檢查）的頁面 */
+  scannedPages: number[];
+}
+
 /** 從頁面擷取出的圖片 */
 export interface ExtractedImage {
   page: number;

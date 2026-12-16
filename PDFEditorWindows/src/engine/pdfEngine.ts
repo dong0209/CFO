@@ -2,10 +2,12 @@ import * as mupdf from "mupdf";
 import { centeredOrigin, concat, inflate, invert, normalizeRect, pointsBounds, quadBounds, rectContains, rectsIntersect, stampOrigin, textMatrix, transformPoint } from "./geometry";
 import { cleanFontName, type FontRequest, fontRequestFor, isReliableText, ocrFontRequest } from "./fonts";
 import { chunk, moveItems, renderPageNumber } from "./pageRanges";
+import { scanText } from "./redaction";
 import type {
   AnnotInfo, DocInfo, ImageFormat, LinkInfo, MarkupKind, Matrix, OcrLine, OpenResult, OutlineNode,
   CompressLevel, DocMetadata, ExtractedImage, PageInfo, PageNumberOptions, Point, Quad, Rect, RenderResult, RGB, SaveOptions, SearchHit, ShapeKind,
   EditorPageImage, FontData, ImageEditObject, ImageEditResult,
+  RedactionMatch, RedactionRuleDef, RedactionScanResult,
   TextBoxStyle, TextLine, TextSelection, WatermarkOptions, WidgetInfo, WidgetKind,
 } from "./types";
 
@@ -18,6 +20,23 @@ const FONT_KEY = "PDFEditorFont";
 const FONT_STYLE_KEY = "PDFEditorFontStyle";
 /** 外觀由本程式以自選字型產生；移動時只平移外框，不可讓 MuPDF 重新產生外觀 */
 const CUSTOM_AP_KEY = "PDFEditorCustomAP";
+
+const METADATA_KEY_MAP: Record<keyof DocMetadata, string> = {
+  title: "info:Title",
+  author: "info:Author",
+  subject: "info:Subject",
+  keywords: "info:Keywords",
+  creator: "info:Creator",
+  producer: "info:Producer",
+};
+const METADATA_FIELD_LABELS: Record<keyof DocMetadata, string> = {
+  title: "標題",
+  author: "作者",
+  subject: "主旨",
+  keywords: "關鍵字",
+  creator: "建立軟體",
+  producer: "製作軟體",
+};
 const A4: [number, number] = [595.28, 841.89];
 
 interface DocEntry {
@@ -1544,19 +1563,178 @@ export class PdfEngine {
 
   /** 設定文件的中繼資料（只更新提供的欄位，可復原）。 */
   setMetadata(id: number, fields: Partial<DocMetadata>): void {
-    const map: Record<keyof DocMetadata, string> = {
-      title: "info:Title",
-      author: "info:Author",
-      subject: "info:Subject",
-      keywords: "info:Keywords",
-      creator: "info:Creator",
-      producer: "info:Producer",
-    };
     this.op(id, "編輯中繼資料", (doc) => {
       for (const [field, value] of Object.entries(fields) as [keyof DocMetadata, string | undefined][]) {
         if (value === undefined) continue;
-        doc.setMetaData(map[field], value);
+        doc.setMetaData(METADATA_KEY_MAP[field], value);
       }
+    });
+  }
+
+  // MARK: - 依規則批次塗黑
+
+  /**
+   * 依規則找出文件中所有命中位置：頁面文字（含跨行拼接）、註解內容、表單欄位值、書籤標題、文件內容。
+   * 沒有文字層的頁面（可能是尚未辨識的掃描頁）不會被文字掃描，會列在 `scannedPages` 中。
+   */
+  findRedactionMatches(id: number, rules: RedactionRuleDef[]): RedactionScanResult {
+    const doc = this.doc(id);
+    const pageCount = doc.countPages();
+    const matches: RedactionMatch[] = [];
+    const scannedPages: number[] = [];
+    for (let i = 0; i < pageCount; i++) {
+      // 表單欄位值不在頁面內容串流中，即使頁面本身沒有文字層（例如空白表單）也要照常檢查
+      for (const w of this.widgets(id, i)) {
+        for (const m of scanText(w.value, rules)) {
+          matches.push({
+            id: `w-${w.id}-${m.start}`, ruleId: m.ruleId, ruleLabel: m.ruleLabel, source: "widget",
+            page: i, text: m.text, context: `表單欄位「${w.name || w.kind}」`, rect: w.rect, refId: w.id, bookmarkPath: null, metadataField: null,
+          });
+        }
+      }
+      if (!this.hasText(id, i)) {
+        scannedPages.push(i);
+        continue;
+      }
+      matches.push(...this.scanPageForRedaction(id, i, rules));
+    }
+    for (const a of this.allAnnotations(id)) {
+      for (const m of scanText(a.contents, rules)) {
+        matches.push({
+          id: `a-${a.id}-${m.start}`, ruleId: m.ruleId, ruleLabel: m.ruleLabel, source: "annotation",
+          page: a.page, text: m.text, context: `註解內容（${a.type}）`, rect: a.rect, refId: a.id, bookmarkPath: null, metadataField: null,
+        });
+      }
+    }
+    const walkOutline = (nodes: OutlineNode[], path: number[]) => {
+      nodes.forEach((node, index) => {
+        const nodePath = [...path, index];
+        for (const m of scanText(node.title, rules)) {
+          matches.push({
+            id: `b-${nodePath.join("-")}-${m.start}`, ruleId: m.ruleId, ruleLabel: m.ruleLabel, source: "bookmark",
+            page: node.page, text: m.text, context: "書籤標題", rect: null, refId: null, bookmarkPath: nodePath, metadataField: null,
+          });
+        }
+        walkOutline(node.children, nodePath);
+      });
+    };
+    walkOutline(this.outline(id), []);
+    const meta = this.metadata(id);
+    for (const field of Object.keys(meta) as Array<keyof DocMetadata>) {
+      for (const m of scanText(meta[field], rules)) {
+        matches.push({
+          id: `m-${field}-${m.start}`, ruleId: m.ruleId, ruleLabel: m.ruleLabel, source: "metadata",
+          page: null, text: m.text, context: `文件內容「${METADATA_FIELD_LABELS[field]}」`, rect: null, refId: null, bookmarkPath: null, metadataField: field,
+        });
+      }
+    }
+    return { matches, scannedPages };
+  }
+
+  /** 在一頁的文字層中依規則找出命中位置；以文字區塊為單位串接字元，讓換行後直接相連的字串也能比對到。 */
+  private scanPageForRedaction(id: number, pageIndex: number, rules: RedactionRuleDef[]): RedactionMatch[] {
+    const page = this.page(id, pageIndex);
+    const blocks: Array<{ chars: string[]; quads: Quad[] }> = [];
+    page.toStructuredText("preserve-whitespace").walk({
+      beginTextBlock() {
+        blocks.push({ chars: [], quads: [] });
+      },
+      onChar(c, _origin, _font, _size, quad) {
+        const block = blocks[blocks.length - 1] ?? (blocks.push({ chars: [], quads: [] }), blocks[blocks.length - 1]);
+        block.chars.push(c);
+        block.quads.push(quad as Quad);
+      },
+    });
+    const results: RedactionMatch[] = [];
+    for (const block of blocks) {
+      const text = block.chars.join("");
+      if (!text.trim()) continue;
+      for (const m of scanText(text, rules)) {
+        const quads = block.quads.slice(m.start, m.end);
+        if (!quads.length) continue;
+        const bounds = quads.map(quadBounds);
+        const rect: Rect = [
+          Math.min(...bounds.map((r) => r[0])),
+          Math.min(...bounds.map((r) => r[1])),
+          Math.max(...bounds.map((r) => r[2])),
+          Math.max(...bounds.map((r) => r[3])),
+        ];
+        const contextStart = Math.max(0, m.start - 15);
+        const contextEnd = Math.min(text.length, m.end + 15);
+        results.push({
+          id: `t-${pageIndex}-${results.length}-${m.start}`, ruleId: m.ruleId, ruleLabel: m.ruleLabel, source: "text",
+          page: pageIndex, text: m.text, context: text.slice(contextStart, contextEnd).trim(), rect, refId: null, bookmarkPath: null, metadataField: null,
+        });
+      }
+    }
+    return results;
+  }
+
+  /**
+   * 套用使用者確認過的命中：頁面文字以永久塗黑移除（與 `applyRedactions` 相同的底層機制，
+   * 同時移除重疊的其他註解），註解內容、表單欄位、書籤標題與文件內容則直接清除。
+   * 回傳實際套用的筆數；呼叫端應以相同規則重新呼叫 `findRedactionMatches` 確認命中內容已清除。
+   */
+  applyRedactionMatches(id: number, matches: RedactionMatch[]): number {
+    return this.op(id, "依規則塗黑", (doc) => {
+      let applied = 0;
+      const textByPage = new Map<number, Rect[]>();
+      for (const m of matches) {
+        if (m.source === "text" && m.page !== null && m.rect) {
+          const list = textByPage.get(m.page) ?? [];
+          list.push(m.rect);
+          textByPage.set(m.page, list);
+        }
+      }
+      for (const [pageIndex, rects] of textByPage) {
+        const page = this.load(doc, pageIndex);
+        for (const r of rects) {
+          const redact = page.createAnnotation("Redact");
+          redact.setRect(inflate(r, 1));
+          redact.update();
+        }
+        for (const annot of page.getAnnotations()) {
+          if (annot.getType() !== "Redact" && rects.some((r) => rectsIntersect(r, annot.getBounds() as Rect))) page.deleteAnnotation(annot);
+        }
+        page.applyRedactions(true, mupdf.PDFPage.REDACT_IMAGE_PIXELS, mupdf.PDFPage.REDACT_LINE_ART_REMOVE_IF_COVERED, mupdf.PDFPage.REDACT_TEXT_REMOVE);
+        applied += rects.length;
+      }
+      for (const m of matches) {
+        if (m.source === "annotation" && m.page !== null && m.refId !== null) {
+          const page = this.load(doc, m.page);
+          const annot = page.getAnnotations().find((a) => a.getObject().asIndirect() === m.refId);
+          // 整個註解移除（而非只清空內容）：便利貼、文字方塊等自行繪製外觀，
+          // 只清空 /Contents 不會動到外觀串流中已經畫出的字形，畫面上仍看得到。
+          if (annot) {
+            page.deleteAnnotation(annot);
+            applied++;
+          }
+        } else if (m.source === "widget" && m.page !== null && m.refId !== null) {
+          const page = this.load(doc, m.page);
+          const widget = page.getWidgets().find((w) => w.getObject().asIndirect() === m.refId);
+          if (widget) {
+            if (widget.isChoice()) widget.setChoiceValue("");
+            else widget.setTextValue("");
+            widget.update();
+            applied++;
+          }
+        } else if (m.source === "bookmark" && m.bookmarkPath) {
+          try {
+            const iterator = seekOutline(doc, m.bookmarkPath);
+            const item = iterator.item();
+            if (item) {
+              iterator.update({ ...item, title: "［已移除］" });
+              applied++;
+            }
+          } catch {
+            // 書籤路徑可能因前面的操作而失效，略過
+          }
+        } else if (m.source === "metadata" && m.metadataField) {
+          doc.setMetaData(METADATA_KEY_MAP[m.metadataField], "");
+          applied++;
+        }
+      }
+      return applied;
     });
   }
 

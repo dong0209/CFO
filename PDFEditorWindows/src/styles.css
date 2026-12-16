@@ -226,6 +226,20 @@ select.widget { color: #000; background: rgba(255, 255, 255, 0.85); }
 .signature-item img { max-width: 100%; max-height: 100%; }
 .signature-pad { background: #fff; border: 1px dashed #999; border-radius: 6px; touch-action: none; cursor: crosshair; display: block; }
 .signature-baseline { stroke: #ccc; }
+.warning { color: var(--danger); font-size: 12px; margin: 8px 0; font-weight: 600; }
+.redaction-layout { display: flex; gap: 14px; margin-top: 10px; }
+.redaction-list { flex: 1; min-width: 280px; max-height: 420px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.redaction-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.redaction-row:last-child { border-bottom: none; }
+.redaction-row:hover { background: var(--surface-hover); }
+.redaction-row.active { background: var(--accent-soft); }
+.redaction-row-body { display: flex; flex-direction: column; gap: 2px; }
+.redaction-context { font-style: italic; }
+.redaction-preview { flex: none; width: 320px; }
+.redaction-preview-page { position: relative; background: #fff; border: 1px solid var(--border); }
+.redaction-preview-page canvas { display: block; }
+.redaction-preview-overlay { position: absolute; inset: 0; pointer-events: none; }
+.redaction-preview-overlay rect { fill: rgba(196, 43, 28, 0.25); stroke: var(--danger); stroke-width: 1.5; }
 hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 
 /* 其他 */

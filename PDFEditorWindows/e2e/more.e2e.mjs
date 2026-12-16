@@ -379,6 +379,40 @@ try {
   await page.waitForTimeout(500);
   assert.equal(await page.locator(".tab").count(), tabsBefore, "取消時分頁不應關閉");
 
+  step("依規則批次塗黑：掃描、預覽、套用並確認已移除");
+  const redactDoc = join(work, "機密.pdf");
+  {
+    const doc = new mupdf.PDFDocument();
+    const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, "BT /F1 14 Tf 72 740 Td (身分證字號 A123456789 請保密) Tj ET"));
+    writeFileSync(redactDoc, doc.saveToBuffer("").asUint8Array());
+  }
+  await openFiles([redactDoc]);
+  await waitTabName("機密.pdf");
+  await page.waitForSelector(".page-canvas", { timeout: 15000 });
+  await menu("redaction-rules");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .check", { hasText: "身分證字號" }).locator("input[type=checkbox]").check();
+  await page.locator(".dialog .primary", { hasText: "開始掃描" }).click();
+  await page.waitForSelector(".redaction-row", { timeout: 10000 });
+  assert.equal(await page.locator(".redaction-row").count(), 1, "應找到 1 筆身分證字號命中");
+  assert.ok((await page.locator(".redaction-row").textContent()).includes("A123456789"), "命中內容應顯示該身分證字號");
+  await page.locator(".redaction-row").click();
+  await page.waitForSelector(".redaction-preview-page canvas", { timeout: 10000 });
+  await page.waitForSelector(".redaction-preview-overlay rect", { timeout: 5000 });
+  await page.locator(".dialog .primary", { hasText: /套用選取的/ }).click();
+  await page.locator('.dialog:has-text("批次塗黑完成")').waitFor({ timeout: 10000 });
+  const applyResult = await page.locator(".dialog").textContent();
+  assert.ok(applyResult.includes("已找不到相同的命中內容"), `套用後應重新搜尋確認已移除：${applyResult}`);
+  await page.locator(".dialog .primary", { hasText: "確定" }).click();
+  await page.waitForTimeout(300);
+  const redacted = join(work, "機密 已塗黑.pdf");
+  await saveAs(redacted);
+  {
+    const texts = pdfTexts(redacted);
+    assert.ok(!texts[0].includes("A123456789"), "存檔後身分證字號應已被永久移除");
+  }
+
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");

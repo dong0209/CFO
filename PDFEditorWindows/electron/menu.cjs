@@ -133,6 +133,7 @@ function buildMenu({ send, recent, openRecent }) {
         item("新增書籤", "add-bookmark", "CmdOrCtrl+D"),
         { type: "separator" },
         item("套用遮蓋（永久移除內容）", "apply-redactions"),
+        item("依規則批次塗黑…", "redaction-rules"),
         item("文字辨識（OCR）…", "ocr"),
         item("移除空白頁", "remove-blank-pages"),
         item("平面化所有註解與表單", "flatten"),
