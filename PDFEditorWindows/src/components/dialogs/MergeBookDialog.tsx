@@ -96,7 +96,7 @@ function MergeBookDialog({ items: initial, done }: { items: MergeBookItem[]; don
       </label>
       <label className="check">
         <input type="checkbox" checked={toc} onChange={(e) => setToc(e.target.checked)} />
-        自動產生目錄頁（可點擊跳轉；項目過多時只會有一頁，放不下的部分省略）
+        自動產生目錄頁（可點擊跳轉；頁碼與頁底頁碼一致，項目過多時會自動增加目錄頁數）
       </label>
       <label className="check">
         <input type="checkbox" checked={pageNumbers} onChange={(e) => setPageNumbers(e.target.checked)} />

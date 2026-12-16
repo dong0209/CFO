@@ -148,7 +148,7 @@ export class PdfEngine {
   /**
    * 合併成冊：依序合併多份 PDF，並可選擇加入封面、每份文件前的分隔頁、自動產生的目錄頁（可點擊跳轉）、
    * 連續頁碼；每份文件原有的書籤會完整保留、降一層放在以該文件標題命名的書籤底下。
-   * 目錄只會產生一頁，文件數量很多時可能放不下，屬已知限制。
+   * 目錄頁碼與頁底頁碼一律採同一套算法（封面不計入），兩者永遠一致；目錄項目放不下時會自動增加目錄頁。
    */
   mergeIntoBook(items: MergeBookItem[], options: MergeBookOptions): number {
     const target = new mupdf.PDFDocument();
@@ -173,11 +173,24 @@ export class PdfEngine {
       this.appendText(target, page, [{ text, matrix: textMatrix(origin, size) }], [0, 0, 0], 1, false, "mergebook");
     };
 
+    // 頁碼（目錄與頁底共用）：封面不計入，第一個非封面頁一律顯示為「1」
+    const startPage = options.cover ? 1 : 0;
+    const numberOf = (absoluteIndex: number) => absoluteIndex - startPage + 1;
+
     if (options.cover) centerText(addBlankPage(), options.coverTitle || "合併文件", pageH / 2, 28);
 
-    const tocPage = options.toc ? addBlankPage() : null;
-    const tocLines: Array<{ title: string; page: number }> = [];
+    // 目錄版面：固定每頁的標題起始位置與行高，先算出需要幾頁，整批插入空白頁，
+    // 之後再回填內容與連結——頁數必須在合併任何一份文件之前就決定，才不會讓後面的頁碼位移。
+    const tocMargin = 56;
+    const tocLineHeight = 22;
+    const tocTextSize = 13;
+    const tocStartY = 120;
+    const tocLinesPerPage = Math.max(1, Math.floor((pageH - tocMargin - tocStartY) / tocLineHeight));
+    const tocPageCount = options.toc ? Math.max(1, Math.ceil(sources.length / tocLinesPerPage)) : 0;
+    const tocPages: mupdf.PDFPage[] = [];
+    for (let i = 0; i < tocPageCount; i++) tocPages.push(addBlankPage());
 
+    const tocLines: Array<{ title: string; page: number }> = [];
     const layout: Array<{ title: string; outline: OutlineNode[]; anchor: number; contentStart: number; pageCount: number }> = [];
     for (const s of sources) {
       const dividerPage = options.dividers ? addBlankPage() : null;
@@ -189,23 +202,20 @@ export class PdfEngine {
       tocLines.push({ title: s.title, page: anchor });
     }
 
-    if (tocPage) {
-      const margin = 56;
-      const lineHeight = 22;
-      const size = 13;
-      centerText(tocPage, "目錄", 80, 22);
-      let y = 120;
-      for (const line of tocLines) {
-        if (y > pageH - margin) break; // 目錄只有一頁，放不下的項目省略（已知限制）
-        const pageLabel = String(line.page + 1);
-        const labelWidth = this.textWidth(pageLabel) * size;
+    if (options.toc) {
+      tocLines.forEach((line, i) => {
+        const tocPage = tocPages[Math.floor(i / tocLinesPerPage)];
+        const withinPage = i % tocLinesPerPage;
+        if (withinPage === 0) centerText(tocPage, Math.floor(i / tocLinesPerPage) === 0 ? "目錄" : "目錄（續）", 80, 22);
+        const y = tocStartY + withinPage * tocLineHeight;
+        const pageLabel = String(numberOf(line.page));
+        const labelWidth = this.textWidth(pageLabel) * tocTextSize;
         this.appendText(target, tocPage, [
-          { text: line.title, matrix: textMatrix([margin, y], size) },
-          { text: pageLabel, matrix: textMatrix([pageW - margin - labelWidth, y], size) },
+          { text: line.title, matrix: textMatrix([tocMargin, y], tocTextSize) },
+          { text: pageLabel, matrix: textMatrix([pageW - tocMargin - labelWidth, y], tocTextSize) },
         ], [0, 0, 0], 1, false, "mergebook-toc");
-        tocPage.createLink([margin, y - size, pageW - margin, y + size * 0.3], pageUri(target, line.page));
-        y += lineHeight;
-      }
+        tocPage.createLink([tocMargin, y - tocTextSize, pageW - tocMargin, y + tocTextSize * 0.3], pageUri(target, line.page));
+      });
     }
 
     const outlineIterator = target.outlineIterator();
@@ -219,7 +229,6 @@ export class PdfEngine {
 
     const id = this.register(target);
     if (options.pageNumbers) {
-      const startPage = options.cover ? 1 : 0;
       const pages = Array.from({ length: target.countPages() - startPage }, (_, i) => i + startPage);
       this.addPageNumbers(id, pages, {
         template: "{n} / {total}",

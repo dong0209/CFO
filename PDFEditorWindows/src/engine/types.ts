@@ -140,7 +140,7 @@ export interface MergeBookOptions {
   coverTitle: string;
   /** 在每個檔案的內容前加入一頁分隔頁（顯示該檔案的標題）。 */
   dividers: boolean;
-  /** 自動產生目錄頁（檔名＋頁碼，可點擊跳轉）；只會產生一頁，項目過多時可能放不下，屬已知限制。 */
+  /** 自動產生目錄頁（檔名＋頁碼，可點擊跳轉）；頁碼與頁底頁碼一致，項目過多、一頁放不下時會自動增加目錄頁數。 */
   toc: boolean;
   /** 為除封面以外的所有頁面加上連續頁碼（置中於頁面下方）。 */
   pageNumbers: boolean;
