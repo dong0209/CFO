@@ -1,4 +1,5 @@
 import type { FontRequest } from "../engine/fonts";
+import type { TableCellValue } from "../engine/types";
 
 export interface LoadedFile {
   path: string;
@@ -36,6 +37,7 @@ export interface DesktopApi {
   ensureFolder(parent: string, name: string): Promise<string>;
   writeFile(path: string, data: Uint8Array | string): Promise<void>;
   writeFiles(folder: string, files: Array<{ name: string; data: Uint8Array }>): Promise<string[]>;
+  writeTableXlsx(folder: string, name: string, rows: TableCellValue[][]): Promise<string>;
   showInFolder(path: string): Promise<void>;
   openExternal(url: string): Promise<void>;
   message(options: MessageOptions): Promise<number>;

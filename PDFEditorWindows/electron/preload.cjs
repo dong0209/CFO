@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("api", {
   ensureFolder: (parent, name) => ipcRenderer.invoke("folder:ensure", parent, name),
   writeFile: (path, data) => ipcRenderer.invoke("file:write", path, data),
   writeFiles: (folder, files) => ipcRenderer.invoke("file:write-many", folder, files),
+  writeTableXlsx: (folder, name, rows) => ipcRenderer.invoke("table:write-xlsx", folder, name, rows),
   showInFolder: (path) => ipcRenderer.invoke("shell:show", path),
   openExternal: (url) => ipcRenderer.invoke("shell:open-external", url),
   message: (options) => ipcRenderer.invoke("message", options),

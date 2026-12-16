@@ -8,7 +8,7 @@ import type {
   CompressLevel, DocMetadata, ExtractedImage, PageInfo, PageNumberOptions, Point, Quad, Rect, RenderResult, RGB, SaveOptions, SearchHit, ShapeKind,
   EditorPageImage, FontData, ImageEditObject, ImageEditResult,
   RedactionMatch, RedactionRuleDef, RedactionScanResult,
-  TextBoxStyle, TextLine, TextSelection, WatermarkOptions, WidgetInfo, WidgetKind,
+  TableLine, TextBoxStyle, TextLine, TextSelection, WatermarkOptions, WidgetInfo, WidgetKind,
 } from "./types";
 
 type OutlineItems = NonNullable<ReturnType<mupdf.PDFDocument["loadOutline"]>>;
@@ -341,6 +341,59 @@ export class PdfEngine {
 
   pageText(id: number, pageIndex: number): string {
     return this.page(id, pageIndex).toStructuredText("preserve-whitespace").asText();
+  }
+
+  /**
+   * 表格擷取：取出頁面（或指定範圍）內每個字元的座標，依基線 y 座標自行分群成「列」
+   * （不能直接沿用 MuPDF 的行／區塊分段——欄位間距較大的表格常被它拆成好幾個獨立區塊，
+   * 同一列的文字反而不會分在一起），同一列內再依字元間距切成「字」。
+   * 欄位偵測、儲存格合併／分割與數值判讀交由呼叫端（畫面）以純函式處理，這裡只負責取出文字與座標。
+   * 沒有文字層（掃描檔）時 `hasText` 為 false，回傳空陣列。
+   */
+  extractTableLines(id: number, pageIndex: number, rect: Rect | null): { hasText: boolean; lines: TableLine[] } {
+    if (!this.hasText(id, pageIndex)) return { hasText: false, lines: [] };
+    const page = this.page(id, pageIndex);
+    const chars: Array<{ c: string; bounds: Rect; size: number }> = [];
+    page.toStructuredText("preserve-whitespace").walk({
+      onChar(c, _origin, _font, size, quad) {
+        if (!c.trim()) return;
+        const bounds = quadBounds(quad as Quad);
+        if (rect && !rectsIntersect(bounds, rect)) return;
+        chars.push({ c, bounds, size });
+      },
+    });
+    const unionRect = (items: Array<{ bounds: Rect }>): Rect => [
+      Math.min(...items.map((i) => i.bounds[0])),
+      Math.min(...items.map((i) => i.bounds[1])),
+      Math.max(...items.map((i) => i.bounds[2])),
+      Math.max(...items.map((i) => i.bounds[3])),
+    ];
+    const centerY = (b: Rect) => (b[1] + b[3]) / 2;
+    const sorted = [...chars].sort((a, b) => centerY(a.bounds) - centerY(b.bounds) || a.bounds[0] - b.bounds[0]);
+    const rowGroups: Array<typeof chars> = [];
+    for (const ch of sorted) {
+      const last = rowGroups[rowGroups.length - 1];
+      if (last && Math.abs(centerY(last[0].bounds) - centerY(ch.bounds)) <= ch.size * 0.5) last.push(ch);
+      else rowGroups.push([ch]);
+    }
+    const lines: TableLine[] = rowGroups.map((group) => {
+      const byX = [...group].sort((a, b) => a.bounds[0] - b.bounds[0]);
+      const words: TableLine["words"] = [];
+      let current: typeof group = [];
+      let lastRight: number | null = null;
+      const flush = () => {
+        if (current.length) words.push({ text: current.map((c) => c.c).join(""), rect: unionRect(current) });
+        current = [];
+      };
+      for (const ch of byX) {
+        if (lastRight !== null && ch.bounds[0] - lastRight > ch.size * 0.3) flush();
+        current.push(ch);
+        lastRight = ch.bounds[2];
+      }
+      flush();
+      return { rect: unionRect(byX), words };
+    });
+    return { hasText: true, lines };
   }
 
   selectText(id: number, pageIndex: number, from: Point, to: Point): TextSelection {

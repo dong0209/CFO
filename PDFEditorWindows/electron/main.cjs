@@ -5,6 +5,30 @@ const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { buildMenu } = require("./menu.cjs");
 const fonts = require("./fonts.cjs");
+const ExcelJS = require("exceljs");
+
+const LOW_CONFIDENCE_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF59D" } };
+
+/** 把表格擷取的格線資料寫成真正的 .xlsx：數字是真的數值（含千分位／百分比／貨幣格式），
+ *  文字一律標成文字格式（避免 Excel 自動把帳號、統編等號碼轉成數值而遺失前導零），
+ *  低信心的儲存格加上黃色底色提醒使用者確認。 */
+async function writeTableXlsx(filePath, rows) {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("工作表1");
+  for (const row of rows) {
+    const excelRow = sheet.addRow(row.map((cell) => (cell.kind === "number" ? cell.value : cell.text)));
+    row.forEach((cell, i) => {
+      const excelCell = excelRow.getCell(i + 1);
+      if (cell.kind === "number") {
+        excelCell.numFmt = cell.format === "percent" ? "0.00%" : cell.format === "currency" ? "#,##0.00" : "#,##0.######";
+      } else {
+        excelCell.numFmt = "@";
+      }
+      if (cell.confidence === "low") excelCell.fill = LOW_CONFIDENCE_FILL;
+    });
+  }
+  await workbook.xlsx.writeFile(filePath);
+}
 
 const APP_TITLE = "PDF 編輯器";
 const DIST = path.join(__dirname, "..", "dist");
@@ -265,6 +289,12 @@ function registerIpc() {
       written.push(target);
     }
     return written;
+  });
+
+  ipcMain.handle("table:write-xlsx", async (_e, folder, name, rows) => {
+    const target = path.join(folder, path.basename(name));
+    await writeTableXlsx(target, rows);
+    return target;
   });
 
   ipcMain.handle("shell:show", (_e, filePath) => shell.showItemInFolder(filePath));

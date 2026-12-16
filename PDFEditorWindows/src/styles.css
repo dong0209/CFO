@@ -240,6 +240,11 @@ select.widget { color: #000; background: rgba(255, 255, 255, 0.85); }
 .redaction-preview-page canvas { display: block; }
 .redaction-preview-overlay { position: absolute; inset: 0; pointer-events: none; }
 .redaction-preview-overlay rect { fill: rgba(196, 43, 28, 0.25); stroke: var(--danger); stroke-width: 1.5; }
+.table-extract-grid { border-collapse: collapse; width: 100%; }
+.table-extract-grid th, .table-extract-grid td { border: 1px solid var(--border); padding: 2px; }
+.table-extract-grid input { width: 100%; border: none; background: none; padding: 3px 4px; }
+.table-extract-grid button { padding: 2px 5px; font-size: 11px; }
+.table-extract-low input { background: #fff3b0; }
 hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 
 /* 其他 */

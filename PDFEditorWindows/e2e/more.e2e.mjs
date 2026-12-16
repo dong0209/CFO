@@ -541,6 +541,53 @@ try {
     assert.equal(linkCount, 2, "目錄頁應有 2 個可點擊連結");
   }
 
+  step("表格擷取成 Excel：掃描、辨識數值與低信心儲存格、匯出 CSV");
+  const tableDoc = join(work, "表格.pdf");
+  {
+    const doc = new mupdf.PDFDocument();
+    const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+    const rows = [
+      ["Name", "Amount", "Date"],
+      ["Alice", "1,000", "2025/01/01"],
+      ["Bob", "(500)", "2025/01/02"],
+    ];
+    const ops = rows
+      .map((row, i) => {
+        const y = 700 - i * 24;
+        return `BT /F1 14 Tf 72 ${y} Td (${row[0]}) Tj ET BT /F1 14 Tf 220 ${y} Td (${row[1]}) Tj ET BT /F1 14 Tf 350 ${y} Td (${row[2]}) Tj ET`;
+      })
+      .join("\n");
+    doc.insertPage(0, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, ops));
+    writeFileSync(tableDoc, doc.saveToBuffer("").asUint8Array());
+  }
+  await openFiles([tableDoc]);
+  await waitTabName("表格.pdf");
+  await page.waitForSelector(".page-canvas", { timeout: 15000 });
+  await menu("table-extract");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .primary", { hasText: "開始掃描" }).click();
+  await page.waitForSelector(".table-extract-grid", { timeout: 10000 });
+  const cellTexts = await page.locator(".table-extract-grid input").evaluateAll((els) => els.map((el) => el.value));
+  assert.deepEqual(cellTexts, ["Name", "Amount", "Date", "Alice", "1,000", "2025/01/01", "Bob", "(500)", "2025/01/02"]);
+  // 1,000 與 (500) 應正確判讀成數字（非低信心），不會套用黃色提示樣式
+  assert.equal(await page.locator(".table-extract-low").count(), 0, "金額欄位應能正確判讀成數字，不應標成低信心");
+
+  const tableFolder = join(work, "表格匯出");
+  mkdirSync(tableFolder, { recursive: true });
+  await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, tableFolder);
+  await page.locator(".dialog button", { hasText: "匯出 CSV" }).click();
+  await page.waitForFunction(() => document.querySelector(".toast")?.textContent?.includes("已匯出 CSV"), null, { timeout: 10000 });
+  {
+    const csvPath = join(tableFolder, "表格.csv");
+    const bytes = readFileSync(csvPath);
+    assert.equal(bytes[0], 0xef, "CSV 應以 UTF-8 BOM 開頭");
+    const text = readFileSync(csvPath, "utf8");
+    assert.ok(text.includes("Name,Amount,Date"), `CSV 內容應包含標題列：${text}`);
+    assert.ok(text.includes("Alice,1,000,2025/01/01") || text.includes('Alice,"1,000",2025/01/01'), `CSV 內容應包含資料列：${text}`);
+  }
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");

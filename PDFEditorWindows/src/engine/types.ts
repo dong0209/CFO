@@ -146,6 +146,29 @@ export interface MergeBookOptions {
   pageNumbers: boolean;
 }
 
+export interface TableWord {
+  text: string;
+  rect: Rect;
+}
+
+/** 頁面上的一「行」文字（以 MuPDF 自己偵測的文字行為準），表格擷取時當作表格的一列。 */
+export interface TableLine {
+  rect: Rect;
+  words: TableWord[];
+}
+
+export type TableCellFormat = "plain" | "percent" | "currency";
+
+export interface TableCellValue {
+  /** 顯示與編輯用的原始文字；匯出時一律以這個文字為準（數值儲存格另外附上換算後的 value）。 */
+  text: string;
+  kind: "text" | "number";
+  value: number | null;
+  format: TableCellFormat;
+  /** low：像數字但無法明確判讀（例如混有無法辨識的字元），維持為文字並提醒使用者確認，絕不自動猜測。 */
+  confidence: "high" | "low";
+}
+
 export interface OcrLine {
   text: string;
   /** 頁面座標 */

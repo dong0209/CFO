@@ -31,6 +31,7 @@ registerCommands({
   stamps: () => openDialog("stamps"),
   ocr: () => openDialog("ocr"),
   "redaction-rules": () => openDialog("redaction-rules"),
+  "table-extract": () => openDialog("table-extract"),
   "image-edit": () => openImageEditor(),
   shortcuts: () => openDialog("shortcuts"),
   about: () => openDialog("about"),

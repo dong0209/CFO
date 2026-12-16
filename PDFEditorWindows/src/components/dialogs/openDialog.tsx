@@ -6,8 +6,9 @@ import {
 import { openSignatures } from "./SignatureDialog";
 import { RedactionDialog } from "./RedactionDialog";
 import { StampDialog } from "./StampDialog";
+import { TableExtractDialog } from "./TableExtractDialog";
 
-export type DialogName = "watermark" | "page-numbers" | "password" | "compress" | "metadata" | "split" | "export-images" | "ocr" | "signatures" | "shortcuts" | "about" | "redaction-rules" | "stamps";
+export type DialogName = "watermark" | "page-numbers" | "password" | "compress" | "metadata" | "split" | "export-images" | "ocr" | "signatures" | "shortcuts" | "about" | "redaction-rules" | "stamps" | "table-extract";
 
 /** 以名稱開啟對話框（供選單、工具列與右鍵選單使用）。 */
 export function openDialog(name: DialogName) {
@@ -28,6 +29,7 @@ export function openDialog(name: DialogName) {
       case "ocr": return <OcrDialog tab={tab} done={done} />;
       case "redaction-rules": return <RedactionDialog tab={tab} done={done} />;
       case "stamps": return <StampDialog tab={tab} done={done} />;
+      case "table-extract": return <TableExtractDialog tab={tab} done={done} />;
     }
   });
 }
