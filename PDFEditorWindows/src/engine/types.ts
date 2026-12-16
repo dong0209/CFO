@@ -386,3 +386,23 @@ export interface DiffSpan {
   rightStart: number;
   rightEnd: number;
 }
+
+/** 建立表單欄位：text／date 都是純文字欄位（date 只是給使用者的標示，不做格式驗證）。 */
+export type FormFieldKind = "text" | "checkbox" | "radio" | "dropdown" | "date";
+
+export interface FormFieldSpec {
+  kind: FormFieldKind;
+  /** 欄位名稱；radio 為整組（選項按鈕群組）共用的名稱 */
+  name: string;
+  rect: Rect;
+  required?: boolean;
+  fontSize?: number;
+  /** text／date 為初始文字；checkbox 為 "Yes" 表示預設勾選；dropdown 為預設選取的選項；radio 為這個群組目前要預選的值（需與某個按鈕的 radioValue 相同） */
+  defaultValue?: string;
+  /** dropdown 的選項清單 */
+  options?: string[];
+  /** radio 專用：這一個按鈕自己的值（同一組內每個按鈕不同） */
+  radioValue?: string;
+  /** Tab 鍵移動焦點的順序，數字越小越先；未指定時依建立順序排在最後 */
+  tabOrder?: number;
+}

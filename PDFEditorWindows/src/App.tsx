@@ -33,6 +33,7 @@ registerCommands({
   ocr: () => openDialog("ocr"),
   "redaction-rules": () => openDialog("redaction-rules"),
   "table-extract": () => openDialog("table-extract"),
+  "form-fields": () => openDialog("form-fields"),
   "image-edit": () => openImageEditor(),
   "folder-search": () => showModal<void>((done) => <FolderSearchDialog done={done} />),
   shortcuts: () => openDialog("shortcuts"),

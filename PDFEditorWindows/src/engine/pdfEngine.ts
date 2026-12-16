@@ -5,7 +5,7 @@ import { chunk, moveItems, renderPageNumber } from "./pageRanges";
 import { scanText } from "./redaction";
 import type {
   AnnotInfo, DocInfo, ImageFormat, LinkInfo, MarkupKind, Matrix, MergeBookItem, MergeBookOptions, OcrLine, OpenResult, OutlineNode,
-  CompressLevel, DiffChar, DiffSpanKind, DocMetadata, ExtractedImage, PageInfo, PageNumberOptions, Point, Quad, Rect, RenderResult, RGB, SaveOptions, SearchHit, ShapeKind,
+  CompressLevel, DiffChar, DiffSpanKind, DocMetadata, ExtractedImage, FormFieldSpec, PageInfo, PageNumberOptions, Point, Quad, Rect, RenderResult, RGB, SaveOptions, SearchHit, ShapeKind,
   EditorPageImage, FontData, ImageEditObject, ImageEditResult,
   RedactionMatch, RedactionRuleDef, RedactionScanResult,
   TableLine, TextBoxStyle, TextLine, TextSelection, WatermarkOptions, WidgetInfo, WidgetKind,
@@ -22,6 +22,8 @@ const OCR_LOW_CONFIDENCE_KEY = "PDFEditorOcrLow";
 const OCR_LOW_CONFIDENCE_THRESHOLD = 85;
 const FONT_KEY = "PDFEditorFont";
 const FONT_STYLE_KEY = "PDFEditorFontStyle";
+/** 使用者在建立表單欄位時指定的 Tab 鍵移動順序，用來重新排列頁面 /Annots 中表單欄位的順序 */
+const TAB_ORDER_KEY = "PDFEditorTabOrder";
 /** 外觀由本程式以自選字型產生；移動時只平移外框，不可讓 MuPDF 重新產生外觀 */
 const CUSTOM_AP_KEY = "PDFEditorCustomAP";
 
@@ -870,6 +872,154 @@ export class PdfEngine {
       else widget.setTextValue(value);
       widget.update();
     });
+  }
+
+  /**
+   * 建立新的表單欄位（text／checkbox／radio／dropdown／date）。
+   * radio 會把同名稱的按鈕歸成同一組：以 PDF 規格的 Parent／Kids 結構實作（而不是單純給相同名稱的獨立欄位），
+   * 這樣其他閱讀器才能正確辨識、顯示並操作為同一組選項按鈕。
+   * 會設定 AcroForm／NeedAppearances 並內嵌必要的字型，讓欄位在存檔後其他 PDF 閱讀器仍可開啟、顯示並填寫。
+   * 回傳值可用於 moveFormField／deleteFormField 指定要操作哪一個欄位。
+   */
+  addFormField(id: number, pageIndex: number, field: FormFieldSpec): number {
+    return this.op(id, "新增表單欄位", (doc) => {
+      const page = this.page(id, pageIndex);
+      const acro = this.ensureAcroForm(doc);
+      const annot = page.createAnnotation("Widget");
+      const obj = annot.getObject();
+      annot.setRect(field.rect);
+      obj.put("F", 4); // Print：平面化或在其他程式列印時仍會顯示
+      obj.put("DA", doc.newString(`/${this.widgetFontName(doc, acro, field)} ${field.fontSize ?? 12} Tf 0 g`));
+      if (field.tabOrder !== undefined) obj.put(TAB_ORDER_KEY, field.tabOrder);
+
+      if (field.kind === "radio") {
+        const parent = this.ensureRadioGroup(doc, acro, field.name, field.required ?? false);
+        obj.put("Parent", parent);
+        const on = field.radioValue?.trim() || "Yes";
+        obj.put("AS", doc.newName(on));
+        annot.update();
+        if (field.defaultValue === on) parent.put("V", doc.newName(on));
+        else obj.put("AS", doc.newName("Off"));
+        parent.get("Kids").push(obj);
+      } else {
+        obj.put("T", doc.newString(field.name));
+        let flags = field.required ? mupdf.PDFWidget.FIELD_IS_REQUIRED : 0;
+        if (field.kind === "checkbox") {
+          obj.put("FT", doc.newName("Btn"));
+          const checked = field.defaultValue === "Yes";
+          obj.put("AS", doc.newName(checked ? "Yes" : "Off"));
+          obj.put("V", doc.newName(checked ? "Yes" : "Off"));
+        } else if (field.kind === "dropdown") {
+          obj.put("FT", doc.newName("Ch"));
+          flags |= mupdf.PDFWidget.CH_FIELD_IS_COMBO;
+          const opts = doc.newArray();
+          for (const option of field.options ?? []) opts.push(doc.newString(option));
+          obj.put("Opt", opts);
+          if (field.defaultValue) obj.put("V", doc.newString(field.defaultValue));
+        } else {
+          obj.put("FT", doc.newName("Tx"));
+          if (field.defaultValue) obj.put("V", doc.newString(field.defaultValue));
+        }
+        if (flags) obj.put("Ff", flags);
+        annot.update();
+        acro.get("Fields").push(obj);
+      }
+
+      this.reorderFieldsByTabOrder(doc, page);
+      return obj.asIndirect();
+    });
+  }
+
+  /** 搬移或縮放既有的表單欄位。 */
+  moveFormField(id: number, pageIndex: number, fieldId: number, rect: Rect): void {
+    this.op(id, "搬移表單欄位", () => {
+      const widget = this.page(id, pageIndex).getWidgets().find((w) => w.getObject().asIndirect() === fieldId);
+      if (!widget) throw new Error("找不到表單欄位");
+      widget.setRect(rect);
+      widget.update();
+    });
+  }
+
+  /** 刪除既有的表單欄位；radio 按鈕會一併從所屬群組的 Kids 中移除。 */
+  deleteFormField(id: number, pageIndex: number, fieldId: number): void {
+    this.op(id, "刪除表單欄位", (doc) => {
+      const page = this.page(id, pageIndex);
+      const widget = page.getWidgets().find((w) => w.getObject().asIndirect() === fieldId);
+      if (!widget) throw new Error("找不到表單欄位");
+      const obj = widget.getObject();
+      const parent = obj.get("Parent");
+      page.deleteAnnotation(widget);
+      const siblings = parent.isNull() ? doc.getTrailer().get("Root").get("AcroForm").get("Fields") : parent.get("Kids");
+      for (let i = 0; i < siblings.length; i++) {
+        if (siblings.get(i).asIndirect() === fieldId) {
+          siblings.delete(i);
+          break;
+        }
+      }
+    });
+  }
+
+  /** 確保文件有 AcroForm／Fields，並設定 NeedAppearances，讓有重新產生外觀能力的其他閱讀器也能正確顯示。 */
+  private ensureAcroForm(doc: mupdf.PDFDocument): mupdf.PDFObject {
+    const root = doc.getTrailer().get("Root");
+    const acro = ensureDict(doc, root, "AcroForm");
+    if (acro.get("Fields").isNull()) acro.put("Fields", doc.newArray());
+    acro.put("NeedAppearances", true);
+    return acro;
+  }
+
+  /** 依欄位預設文字／選項是否含中日韓字元，挑選（並視需要建立）AcroForm／DR 裡的字型資源名稱。 */
+  private widgetFontName(doc: mupdf.PDFDocument, acro: mupdf.PDFObject, field: FormFieldSpec): string {
+    const dr = ensureDict(doc, acro, "DR");
+    const fonts = ensureDict(doc, dr, "Font");
+    const sample = `${field.name}${field.defaultValue ?? ""}${(field.options ?? []).join("")}`;
+    const needsCjk = /[\u3000-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(sample);
+    const name = needsCjk ? "PEFCJK" : "Helv";
+    if (fonts.get(name).isNull()) {
+      const font = needsCjk ? doc.addFont(new mupdf.Font("zh-Hant")) : doc.addSimpleFont(new mupdf.Font("Helvetica"));
+      fonts.put(name, font);
+    }
+    return name;
+  }
+
+  /** 建立（或取得既有的）radio 按鈕群組的父欄位。 */
+  private ensureRadioGroup(doc: mupdf.PDFDocument, acro: mupdf.PDFObject, name: string, required: boolean): mupdf.PDFObject {
+    const fields = acro.get("Fields");
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields.get(i).resolve();
+      if (safe(() => f.get("T").asString(), "") === name && safe(() => f.get("FT").asName(), "") === "Btn") return f;
+    }
+    const parent = doc.addObject(doc.newDictionary());
+    parent.put("FT", doc.newName("Btn"));
+    parent.put("T", doc.newString(name));
+    parent.put("Ff", mupdf.PDFWidget.BTN_FIELD_IS_RADIO | (required ? mupdf.PDFWidget.FIELD_IS_REQUIRED : 0));
+    parent.put("Kids", doc.newArray());
+    fields.push(parent);
+    return parent;
+  }
+
+  /** 依使用者指定的 tab 順序重新排列頁面 /Annots 中的表單欄位（非表單欄位的註解相對順序不變），
+   *  並把 /Tabs 設為 /A，明確告訴閱讀器依這個註解陣列順序移動 Tab 焦點。 */
+  private reorderFieldsByTabOrder(doc: mupdf.PDFDocument, page: mupdf.PDFPage) {
+    const pageObj = page.getObject();
+    const annots = pageObj.get("Annots");
+    if (annots.isNull()) return;
+    const items: mupdf.PDFObject[] = [];
+    for (let i = 0; i < annots.length; i++) items.push(annots.get(i));
+    const isWidget = (o: mupdf.PDFObject) => safe(() => o.resolve().get("Subtype").asName(), "") === "Widget";
+    const tabOrderOf = (o: mupdf.PDFObject): number => {
+      const value = o.resolve().get(TAB_ORDER_KEY);
+      return value.isNumber() ? value.asNumber() : Number.MAX_SAFE_INTEGER;
+    };
+    const widgetSlots = items.map((o, i) => (isWidget(o) ? i : -1)).filter((i) => i >= 0);
+    const sortedWidgets = widgetSlots.map((i) => items[i]).sort((a, b) => tabOrderOf(a) - tabOrderOf(b));
+    widgetSlots.forEach((slot, k) => {
+      items[slot] = sortedWidgets[k];
+    });
+    const newAnnots = doc.newArray();
+    for (const item of items) newAnnots.push(item);
+    pageObj.put("Annots", newAnnots);
+    pageObj.put("Tabs", doc.newName("A"));
   }
 
   // MARK: - 頁面

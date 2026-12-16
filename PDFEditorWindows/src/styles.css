@@ -319,3 +319,13 @@ hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 .folder-search-results li button { width: 100%; text-align: left; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); cursor: pointer; }
 .folder-search-file { font-weight: 600; }
 .folder-search-context { flex-basis: 100%; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+
+/* 建立表單欄位 */
+.form-field-layout { display: flex; gap: 16px; align-items: flex-start; }
+.form-field-canvas-wrap { flex: none; }
+.form-field-canvas { position: relative; border: 1px solid var(--border); cursor: crosshair; background: var(--surface); }
+.form-field-panel { flex: 1; min-width: 220px; max-height: 480px; overflow-y: auto; }
+.form-field-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.form-field-list li button { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; padding: 4px 6px; border-radius: 6px; border: 1px solid transparent; background: none; cursor: pointer; }
+.form-field-list li.active button { border-color: var(--accent, #0f6cbd); background: var(--surface-active, #eef4ff); }
+.form-field-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }

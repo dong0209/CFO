@@ -976,6 +976,117 @@ try {
   await page.locator(".dialog button", { hasText: "取消" }).click();
   await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
+  step("建立表單欄位：新增文字／核取方塊／下拉選單／選項按鈕群組，搬移與刪除，存檔後其他 PDF 讀取器仍可辨識");
+  const formBase = join(work, "表單底稿.pdf");
+  {
+    const blank = new mupdf.PDFDocument();
+    blank.insertPage(0, blank.addPage([0, 0, 595, 842], 0, {}, ""));
+    writeFileSync(formBase, blank.saveToBuffer("").asUint8Array());
+  }
+  await openFiles([formBase]);
+  await waitTabName("表單底稿.pdf");
+  await menu("form-fields");
+  await page.locator(".dialog").waitFor();
+
+  const canvasBox = await page.locator(".form-field-canvas").boundingBox();
+  const fscale = canvasBox.width / 595;
+  const toScreen = (x, y) => [canvasBox.x + x * fscale, canvasBox.y + y * fscale];
+
+  // 文字欄位：必填、有預設值
+  await drag(toScreen(72, 700), toScreen(300, 730));
+  await page.locator(".dialog select").selectOption("text");
+  await page.locator(".dialog .field", { hasText: "欄位名稱" }).locator("input").fill("姓名");
+  await page.locator(".dialog .field", { hasText: "預設值" }).locator("input").fill("王小明");
+  await page.locator(".dialog label.check", { hasText: "必填" }).locator("input").check();
+  await page.locator(".dialog button.primary", { hasText: "新增欄位" }).click();
+  await page.waitForFunction(() => /這一頁已有 1 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+
+  // 核取方塊：預設勾選
+  await drag(toScreen(72, 650), toScreen(90, 668));
+  await page.locator(".dialog select").selectOption("checkbox");
+  await page.locator(".dialog .field", { hasText: "欄位名稱" }).locator("input").fill("同意條款");
+  await page.locator(".dialog label.check", { hasText: "預設勾選" }).locator("input").check();
+  await page.locator(".dialog button.primary", { hasText: "新增欄位" }).click();
+  await page.waitForFunction(() => /這一頁已有 2 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+
+  // 下拉選單：含選項與預設選取值
+  await drag(toScreen(72, 600), toScreen(220, 624));
+  await page.locator(".dialog select").first().selectOption("dropdown");
+  await page.locator(".dialog .field", { hasText: "欄位名稱" }).locator("input").fill("部門");
+  await page.locator(".dialog textarea").fill("業務部\n財務部\n工程部");
+  await page.locator(".dialog .field", { hasText: "預設值" }).locator("input").fill("財務部");
+  await page.locator(".dialog button.primary", { hasText: "新增欄位" }).click();
+  await page.waitForFunction(() => /這一頁已有 3 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+
+  // 選項按鈕（radio）群組：兩個按鈕共用群組名稱「性別」，第二個為預選
+  await drag(toScreen(72, 560), toScreen(90, 578));
+  await page.locator(".dialog select").first().selectOption("radio");
+  await page.locator(".dialog .field", { hasText: "群組名稱" }).locator("input").fill("性別");
+  await page.locator(".dialog .field", { hasText: "這個按鈕的值" }).locator("input").fill("男");
+  await page.locator(".dialog .field", { hasText: "群組預設選取值" }).locator("input").fill("女");
+  await page.locator(".dialog button.primary", { hasText: "新增欄位" }).click();
+  await page.waitForFunction(() => /這一頁已有 4 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+
+  await drag(toScreen(110, 560), toScreen(128, 578));
+  await page.locator(".dialog select").first().selectOption("radio");
+  await page.locator(".dialog .field", { hasText: "群組名稱" }).locator("input").fill("性別");
+  await page.locator(".dialog .field", { hasText: "這個按鈕的值" }).locator("input").fill("女");
+  await page.locator(".dialog .field", { hasText: "群組預設選取值" }).locator("input").fill("女");
+  await page.locator(".dialog button.primary", { hasText: "新增欄位" }).click();
+  await page.waitForFunction(() => /這一頁已有 5 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+
+  // 選取「同意條款」核取方塊並刪除
+  await page.locator(".form-field-list li button", { hasText: "同意條款" }).click();
+  await page.locator(".dialog button", { hasText: "刪除這個欄位" }).click();
+  await page.locator(".dialog").last().waitFor();
+  await page.locator(".dialog").last().locator(".primary", { hasText: "確定" }).click();
+  await page.waitForFunction(() => /這一頁已有 4 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+
+  // 選取「姓名」文字欄位並搬移／縮放
+  await page.locator(".form-field-list li button", { hasText: "姓名" }).click();
+  await page.waitForFunction(() => document.querySelector(".dialog")?.textContent?.includes("已選取「姓名」"), null, { timeout: 5000 });
+  await drag(toScreen(100, 760), toScreen(350, 800));
+  await page.waitForTimeout(300);
+
+  await page.locator(".dialog .dialog-buttons button", { hasText: /^取消$/ }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
+  const formOut = join(work, "表單底稿-已建立欄位.pdf");
+  await saveAs(formOut);
+  {
+    const doc = mupdf.Document.openDocument(readFileSync(formOut), "application/pdf");
+    const page0 = doc.loadPage(0);
+    const widgets = page0.getWidgets();
+    assert.equal(widgets.length, 4, `應有 4 個表單欄位（文字、下拉選單、2 個選項按鈕）：${widgets.map((w) => w.getName()).join(", ")}`);
+
+    const nameField = widgets.find((w) => w.getName() === "姓名");
+    assert.ok(nameField, "應有「姓名」文字欄位");
+    assert.equal(nameField.getFieldType(), "text");
+    assert.equal(nameField.getValue(), "王小明");
+    assert.ok(nameField.getFieldFlags() & 2, "「姓名」欄位應為必填");
+    const movedRect = nameField.getRect();
+    assert.ok(movedRect[0] > 90 && movedRect[0] < 110, `搬移後矩形應更新：${movedRect}`);
+
+    const deptField = widgets.find((w) => w.getName() === "部門");
+    assert.ok(deptField, "應有「部門」下拉選單");
+    assert.equal(deptField.getFieldType(), "combobox");
+    assert.deepEqual(deptField.getOptions(), ["業務部", "財務部", "工程部"]);
+    assert.equal(deptField.getValue(), "財務部");
+
+    const genderWidgets = widgets.filter((w) => w.getName() === "性別");
+    assert.equal(genderWidgets.length, 2, "「性別」應有 2 個選項按鈕組成一組");
+    assert.ok(genderWidgets.every((w) => w.isRadioButton()), "「性別」的按鈕都應被辨識為選項按鈕");
+    assert.ok(genderWidgets.every((w) => w.getValue() === "女"), "群組目前選取值應為「女」");
+    const checkedCount = genderWidgets.filter((w) => w.getObject().get("AS").asName() !== "Off").length;
+    assert.equal(checkedCount, 1, "同一組選項按鈕應只有一個被勾選");
+
+    assert.ok(!widgets.some((w) => w.getName() === "同意條款"), "已刪除的「同意條款」核取方塊不應存在");
+
+    const acroForm = doc.getTrailer().get("Root").get("AcroForm");
+    assert.ok(!acroForm.isNull(), "應正確建立 AcroForm，其他 PDF 讀取器才能辨識這是表單欄位");
+    assert.ok(acroForm.get("Fields").length > 0, "AcroForm/Fields 應包含已建立的欄位");
+  }
+
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");

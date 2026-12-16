@@ -141,6 +141,7 @@ function buildMenu({ send, recent, openRecent }) {
         item("文字辨識（OCR）…", "ocr"),
         item("移除空白頁", "remove-blank-pages"),
         item("平面化所有註解與表單", "flatten"),
+        item("建立表單欄位…", "form-fields"),
         { type: "separator" },
         item("資料夾全文搜尋…", "folder-search"),
       ],
