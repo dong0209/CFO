@@ -367,3 +367,22 @@ export interface EditorPageImage {
   height: number;
   dpi: number;
 }
+
+/** 差異比對：單一字元在頁面上的位置（含空白字元，供比對時忽略換行重排用）。 */
+export interface DiffChar {
+  ch: string;
+  rect: Rect;
+}
+
+export type DiffSpanKind = "equal" | "insert" | "delete" | "replace";
+
+/** 差異比對結果中的一段：insert／delete 只出現在其中一側，replace（變更）兩側都有內容。 */
+export interface DiffSpan {
+  kind: DiffSpanKind;
+  /** 左側（舊版）字元索引範圍 [start, end)，不比對時為 [0, 0] */
+  leftStart: number;
+  leftEnd: number;
+  /** 右側（新版）字元索引範圍 [start, end) */
+  rightStart: number;
+  rightEnd: number;
+}

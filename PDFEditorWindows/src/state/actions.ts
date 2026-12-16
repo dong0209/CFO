@@ -1,6 +1,7 @@
 import { indicesFromRanges } from "../engine/pageRanges";
 import { buildConfidenceGrid, buildCsv, buildGrid, classifyGrid, concatGrids, concatParallel, detectColumnBoundaries } from "../engine/tableExtract";
-import type { CompressLevel, ImageFormat, MergeBookItem, MergeBookOptions, PageNumberOptions, Rect, RedactionMatch, RedactionRuleDef, SaveOptions, WatermarkOptions } from "../engine/types";
+import { diffDocumentChars, type DiffEntry } from "../engine/textDiff";
+import type { CompressLevel, DiffChar, DiffSpan, ImageFormat, MergeBookItem, MergeBookOptions, PageNumberOptions, Rect, RedactionMatch, RedactionRuleDef, SaveOptions, WatermarkOptions } from "../engine/types";
 import { alertDialog, confirmDialog, hasOpenModal, prompt } from "../components/Modal";
 import { api, type LoadedFile } from "../lib/api";
 import { engine } from "../lib/engine";
@@ -410,6 +411,48 @@ export function toggleCompare() {
     return;
   }
   setState({ compare: true });
+}
+
+// MARK: - 差異比對
+
+export interface DocumentDiffResult {
+  spans: DiffSpan[];
+  leftFlat: Array<DiffChar & { page: number }>;
+  rightFlat: Array<DiffChar & { page: number }>;
+  leftScannedPages: number[];
+  rightScannedPages: number[];
+}
+
+/** 比對兩份開啟中的文件，回傳差異區段與字元位置（供並排比較畫面標色與跳頁）。沒有文字層的頁面（掃描檔）會列在 scannedPages 中，不納入比對。 */
+export async function computeDocumentDiff(leftTab: DocTab, rightTab: DocTab): Promise<DocumentDiffResult> {
+  const extractSide = async (tab: DocTab): Promise<{ flat: Array<DiffChar & { page: number }>; scanned: number[] }> => {
+    const flat: Array<DiffChar & { page: number }> = [];
+    const scanned: number[] = [];
+    for (let page = 0; page < tab.info.pageCount; page++) {
+      const hasText = await engine.hasText(tab.engineId, page);
+      if (!hasText) {
+        scanned.push(page);
+        continue;
+      }
+      const chars = (await engine.extractDiffChars(tab.engineId, page)) as DiffChar[];
+      for (const c of chars) flat.push({ ...c, page });
+    }
+    return { flat, scanned };
+  };
+  const [left, right] = await Promise.all([extractSide(leftTab), extractSide(rightTab)]);
+  const spans = diffDocumentChars(left.flat.map((c) => c.ch), right.flat.map((c) => c.ch));
+  return { spans, leftFlat: left.flat, rightFlat: right.flat, leftScannedPages: left.scanned, rightScannedPages: right.scanned };
+}
+
+/** 把差異清單匯出成 PDF 報告。 */
+export async function exportDiffReport(leftTab: DocTab, rightTab: DocTab, entries: DiffEntry[]) {
+  const path = await api().saveDialog("匯出差異比對報告", `差異比對-${stem(leftTab)}-vs-${stem(rightTab)}.pdf`);
+  if (!path) return;
+  await guard("匯出失敗", async () => {
+    const data = await engine.buildDiffReportPdf(leftTab.name, rightTab.name, entries);
+    await api().writeFile(path, data);
+    toast("已匯出差異比對報告");
+  });
 }
 
 // MARK: - 批次處理

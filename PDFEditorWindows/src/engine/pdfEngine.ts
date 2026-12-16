@@ -5,7 +5,7 @@ import { chunk, moveItems, renderPageNumber } from "./pageRanges";
 import { scanText } from "./redaction";
 import type {
   AnnotInfo, DocInfo, ImageFormat, LinkInfo, MarkupKind, Matrix, MergeBookItem, MergeBookOptions, OcrLine, OpenResult, OutlineNode,
-  CompressLevel, DocMetadata, ExtractedImage, PageInfo, PageNumberOptions, Point, Quad, Rect, RenderResult, RGB, SaveOptions, SearchHit, ShapeKind,
+  CompressLevel, DiffChar, DiffSpanKind, DocMetadata, ExtractedImage, PageInfo, PageNumberOptions, Point, Quad, Rect, RenderResult, RGB, SaveOptions, SearchHit, ShapeKind,
   EditorPageImage, FontData, ImageEditObject, ImageEditResult,
   RedactionMatch, RedactionRuleDef, RedactionScanResult,
   TableLine, TextBoxStyle, TextLine, TextSelection, WatermarkOptions, WidgetInfo, WidgetKind,
@@ -403,6 +403,94 @@ export class PdfEngine {
       return { rect: unionRect(byX), words };
     });
     return { hasText: true, lines };
+  }
+
+  /**
+   * 差異比對：依文件自身的閱讀順序取出頁面上每個字元（含空白、換行）與其所在矩形。
+   * 沒有文字層（掃描檔）時回傳空陣列，呼叫端應提示先做 OCR。
+   */
+  extractDiffChars(id: number, pageIndex: number): DiffChar[] {
+    if (!this.hasText(id, pageIndex)) return [];
+    const page = this.page(id, pageIndex);
+    const chars: DiffChar[] = [];
+    page.toStructuredText("preserve-whitespace").walk({
+      onChar(c, _origin, _font, _size, quad) {
+        chars.push({ ch: c, rect: quadBounds(quad as Quad) });
+      },
+    });
+    return chars;
+  }
+
+  /** 把差異比對清單整理成一份可另存的 PDF 報告（每筆差異附上新舊頁碼與前後文摘要）。 */
+  buildDiffReportPdf(
+    leftName: string,
+    rightName: string,
+    entries: Array<{ kind: DiffSpanKind; leftPage: number | null; rightPage: number | null; leftText: string; rightText: string }>,
+  ): Uint8Array {
+    const target = new mupdf.PDFDocument();
+    const [pageW, pageH] = A4;
+    const margin = 56;
+    const maxWidth = pageW - margin * 2;
+    const lineHeight = 17;
+    const addBlankPage = (): mupdf.PDFPage => {
+      const p = target.addPage([0, 0, pageW, pageH], 0, {}, "");
+      target.insertPage(target.countPages(), p);
+      return this.load(target, target.countPages() - 1);
+    };
+    let page = addBlankPage();
+    let y = margin;
+    const ensureSpace = (lines: number) => {
+      if (y + lines * lineHeight > pageH - margin) {
+        page = addBlankPage();
+        y = margin;
+      }
+    };
+    const write = (text: string, size: number, color: RGB = [0, 0, 0]) => {
+      this.appendText(target, page, [{ text, matrix: textMatrix([margin, y], size) }], color, 1, false, "diffreport");
+      y += lineHeight;
+    };
+
+    ensureSpace(4);
+    write("差異比對報告", 18);
+    y += 4;
+    write(`舊版：${leftName}`, 11);
+    write(`新版：${rightName}`, 11);
+    write(`共 ${entries.length} 筆差異`, 11);
+    y += 10;
+
+    const kindLabel = (k: DiffSpanKind) => (k === "insert" ? "新增" : k === "delete" ? "刪除" : "變更");
+    const kindColor = (k: DiffSpanKind): RGB => (k === "insert" ? [0, 0.5, 0] : k === "delete" ? [0.75, 0, 0] : [0.6, 0.45, 0]);
+
+    entries.forEach((e, i) => {
+      const header = `${i + 1}. [${kindLabel(e.kind)}] 舊版第 ${e.leftPage !== null ? e.leftPage + 1 : "—"} 頁 ／ 新版第 ${e.rightPage !== null ? e.rightPage + 1 : "—"} 頁`;
+      const headerLines = this.wrapText(header, 11, maxWidth);
+      const bodyLines: string[] = [];
+      if (e.kind !== "insert" && e.leftText) bodyLines.push(...this.wrapText(`舊：${e.leftText}`, 10, maxWidth));
+      if (e.kind !== "delete" && e.rightText) bodyLines.push(...this.wrapText(`新：${e.rightText}`, 10, maxWidth));
+      ensureSpace(headerLines.length + bodyLines.length + 1);
+      headerLines.forEach((line) => write(line, 11, kindColor(e.kind)));
+      bodyLines.forEach((line) => write(line, 10));
+      y += 6;
+    });
+
+    return target.saveToBuffer("garbage=compact,compress").asUint8Array().slice();
+  }
+
+  /** 依文字寬度把一行文字換行成多行，使每行不超過 maxWidth。 */
+  private wrapText(text: string, size: number, maxWidth: number): string[] {
+    const lines: string[] = [];
+    let current = "";
+    for (const ch of text) {
+      const trial = current + ch;
+      if (current && this.textWidth(trial) * size > maxWidth) {
+        lines.push(current);
+        current = ch;
+      } else {
+        current = trial;
+      }
+    }
+    if (current) lines.push(current);
+    return lines.length ? lines : [""];
   }
 
   selectText(id: number, pageIndex: number, from: Point, to: Point): TextSelection {

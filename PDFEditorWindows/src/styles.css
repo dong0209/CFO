@@ -289,3 +289,26 @@ hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 .compare-page { position: relative; box-shadow: var(--shadow); background: #fff; }
 .compare-page canvas { display: block; }
 .compare-page-num { position: absolute; top: 4px; left: 6px; background: rgba(0,0,0,0.55); color: #fff; padding: 1px 6px; border-radius: 4px; }
+
+/* 差異比對 */
+.compare-diff-warning { padding: 6px 12px; background: #fff7e0; color: #7a5a00; border-bottom: 1px solid var(--border); font-size: 13px; }
+.compare-diff-list { width: 280px; flex: none; overflow-y: auto; border-right: 1px solid var(--border); background: var(--surface); padding: 10px; }
+.compare-diff-summary { font-size: 13px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 4px; }
+.compare-diff-legend { display: flex; align-items: center; gap: 2px; font-size: 12px; color: var(--muted); }
+.compare-diff-empty { padding: 8px 0; }
+.compare-diff-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.compare-diff-list li button { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); cursor: pointer; }
+.compare-diff-list li.active button { border-color: var(--accent, #3b82f6); background: var(--surface-active, #eef4ff); }
+.compare-diff-pages { font-size: 11px; }
+.compare-diff-text { font-size: 12px; overflow-wrap: anywhere; }
+.diff-old { color: #b42318; text-decoration: line-through; margin-right: 6px; }
+.diff-new { color: #157f3c; }
+.diff-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; color: #fff; margin-bottom: 2px; }
+.diff-tag.diff-insert, .diff-swatch.diff-insert { background: #22a35a; }
+.diff-tag.diff-delete, .diff-swatch.diff-delete { background: #d33b3b; }
+.diff-tag.diff-replace, .diff-swatch.diff-replace { background: #d2a100; }
+.diff-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 2px; vertical-align: middle; }
+.compare-diff-highlight { position: absolute; pointer-events: none; mix-blend-mode: multiply; }
+.compare-diff-highlight.diff-insert { background: rgba(34, 163, 90, 0.35); }
+.compare-diff-highlight.diff-delete { background: rgba(211, 59, 59, 0.35); }
+.compare-diff-highlight.diff-replace { background: rgba(210, 161, 0, 0.35); }

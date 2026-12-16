@@ -842,6 +842,90 @@ try {
     assert.ok(existsSync(join(outDir, "表格檔.xlsx")), "應輸出 xlsx 檔案");
   }
 
+  step("兩版文件差異比對：標示新增／刪除／變更、跳頁並匯出報告");
+  const diffOld = join(work, "舊版合約.pdf");
+  const diffNew = join(work, "新版合約.pdf");
+  {
+    const oldDoc = new mupdf.PDFDocument();
+    const oldFont = oldDoc.addSimpleFont(new mupdf.Font("Helvetica"));
+    oldDoc.insertPage(-1, oldDoc.addPage([0, 0, 595, 842], 0, { Font: { F1: oldFont } }, "BT /F1 14 Tf 72 700 Td (Introduction text identical in both versions) Tj ET"));
+    oldDoc.insertPage(-1, oldDoc.addPage([0, 0, 595, 842], 0, { Font: { F1: oldFont } }, "BT /F1 14 Tf 72 700 Td (This paragraph has the old amount of 12300 dollars included here) Tj ET"));
+    writeFileSync(diffOld, oldDoc.saveToBuffer("").asUint8Array());
+
+    const newDoc = new mupdf.PDFDocument();
+    const newFont = newDoc.addSimpleFont(new mupdf.Font("Helvetica"));
+    newDoc.insertPage(-1, newDoc.addPage([0, 0, 595, 842], 0, { Font: { F1: newFont } }, "BT /F1 14 Tf 72 700 Td (Introduction text identical in both versions) Tj ET"));
+    newDoc.insertPage(-1, newDoc.addPage([0, 0, 595, 842], 0, { Font: { F1: newFont } }, "BT /F1 14 Tf 72 700 Td (This paragraph has the new amount of 99999 dollars included here) Tj ET"));
+    writeFileSync(diffNew, newDoc.saveToBuffer("").asUint8Array());
+  }
+  await openFiles([diffOld, diffNew]);
+  await waitTabName("新版合約.pdf");
+  await menu("compare");
+  await page.locator(".compare").waitFor({ timeout: 10000 });
+  await page.locator(".compare-top select").nth(0).selectOption({ label: "舊版合約.pdf" });
+  await page.locator(".compare-top select").nth(1).selectOption({ label: "新版合約.pdf" });
+  await page.locator(".compare-top .compare-sync", { hasText: "比對差異" }).locator("input").check();
+  await page.locator(".compare-top button", { hasText: "開始比對" }).click();
+  await page.locator(".compare-diff-list li").first().waitFor({ timeout: 15000 });
+  const diffEntryCount = await page.locator(".compare-diff-list li").count();
+  assert.ok(diffEntryCount > 0, "應列出至少一筆差異");
+  const diffListText = await page.locator(".compare-diff-list").textContent();
+  assert.ok(/舊 2.*新 2|舊 2 ／ 新 2/.test(diffListText) || diffListText.includes("舊 2"), `差異應發生在第 2 頁：${diffListText}`);
+  assert.ok(!diffListText.includes("舊 1 ／ 新 1"), `第 1 頁內容相同，不應列為差異：${diffListText}`);
+  await page.waitForFunction(() => document.querySelectorAll('.compare-page[data-page="1"] .compare-diff-highlight').length > 0, null, { timeout: 10000 });
+  await shot("14-差異比對");
+
+  await page.locator(".compare-diff-list li").first().locator("button").click();
+  await page.waitForTimeout(300);
+
+  const diffReportOut = join(work, "差異報告.pdf");
+  await mockSave(diffReportOut);
+  await page.locator(".compare-top button", { hasText: "匯出報告" }).click();
+  for (let i = 0; i < 20 && !existsSync(diffReportOut); i++) await page.waitForTimeout(250);
+  assert.ok(existsSync(diffReportOut), "應匯出差異比對報告 PDF");
+  {
+    const reportDoc = mupdf.Document.openDocument(readFileSync(diffReportOut), "application/pdf");
+    const reportText = reportDoc.loadPage(0).toStructuredText("").asText();
+    assert.ok(reportText.includes("差異比對報告"), `報告應有標題：${reportText}`);
+    assert.ok(reportText.includes("舊版合約.pdf") && reportText.includes("新版合約.pdf"), `報告應列出檔名：${reportText}`);
+  }
+
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".compare", { state: "detached", timeout: 5000 });
+
+  step("兩版文件差異比對：其中一版是掃描頁時提示尚未檢查、不納入比對");
+  const diffScannedOld = join(work, "舊版掃描比對.pdf");
+  const diffScannedNew = join(work, "新版掃描比對.pdf");
+  {
+    const oldDoc = new mupdf.PDFDocument();
+    const oldFont = oldDoc.addSimpleFont(new mupdf.Font("Helvetica"));
+    oldDoc.insertPage(-1, oldDoc.addPage([0, 0, 595, 842], 0, { Font: { F1: oldFont } }, "BT /F1 14 Tf 72 700 Td (Plain text page with real content) Tj ET"));
+    writeFileSync(diffScannedOld, oldDoc.saveToBuffer("").asUint8Array());
+
+    const scanSource = new mupdf.PDFDocument();
+    const scanFont = scanSource.addSimpleFont(new mupdf.Font("Helvetica"));
+    scanSource.insertPage(0, scanSource.addPage([0, 0, 595, 842], 0, { Font: { F1: scanFont } }, "BT /F1 24 Tf 72 700 Td (Scanned Page) Tj ET"));
+    const pixmap = scanSource.loadPage(0).toPixmap(mupdf.Matrix.scale(2, 2), mupdf.ColorSpace.DeviceRGB, false);
+    const scanDoc = new mupdf.PDFDocument();
+    const image = scanDoc.addImage(new mupdf.Image(pixmap));
+    scanDoc.insertPage(0, scanDoc.addPage([0, 0, 595, 842], 0, { XObject: { Im0: image } }, "q 595 0 0 842 0 0 cm /Im0 Do Q"));
+    writeFileSync(diffScannedNew, scanDoc.saveToBuffer("").asUint8Array());
+  }
+  await openFiles([diffScannedOld, diffScannedNew]);
+  await waitTabName("新版掃描比對.pdf");
+  await menu("compare");
+  await page.locator(".compare").waitFor({ timeout: 10000 });
+  await page.locator(".compare-top select").nth(0).selectOption({ label: "舊版掃描比對.pdf" });
+  await page.locator(".compare-top select").nth(1).selectOption({ label: "新版掃描比對.pdf" });
+  await page.locator(".compare-top .compare-sync", { hasText: "比對差異" }).locator("input").check();
+  await page.locator(".compare-top button", { hasText: "開始比對" }).click();
+  await page.locator(".compare-diff-warning").waitFor({ timeout: 15000 });
+  const warningText = await page.locator(".compare-diff-warning").textContent();
+  assert.ok(/新版第 1 頁/.test(warningText), `應提示掃描頁尚未檢查：${warningText}`);
+  assert.ok(/OCR|文字辨識/.test(warningText), `應提示先做文字辨識：${warningText}`);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".compare", { state: "detached", timeout: 5000 });
+
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");
