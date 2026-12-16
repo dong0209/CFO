@@ -13,6 +13,12 @@ contextBridge.exposeInMainWorld("api", {
   saveDialog: (title, defaultName, kind) => ipcRenderer.invoke("dialog:save", { title, defaultName, kind }),
   chooseFolder: (title) => ipcRenderer.invoke("dialog:folder", title),
   listPdfs: (folder) => ipcRenderer.invoke("folder:list-pdfs", folder),
+  listPdfsRecursive: (folder) => ipcRenderer.invoke("folder:list-pdfs-recursive", folder),
+  searchIndex: {
+    get: (root) => ipcRenderer.invoke("search:index-get", root),
+    put: (root, index) => ipcRenderer.invoke("search:index-put", root, index),
+    clear: (root) => ipcRenderer.invoke("search:index-clear", root),
+  },
   ensureFolder: (parent, name) => ipcRenderer.invoke("folder:ensure", parent, name),
   writeFile: (path, data) => ipcRenderer.invoke("file:write", path, data),
   writeFiles: (folder, files) => ipcRenderer.invoke("file:write-many", folder, files),

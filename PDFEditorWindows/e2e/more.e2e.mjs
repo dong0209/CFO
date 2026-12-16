@@ -926,6 +926,56 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForSelector(".compare", { state: "detached", timeout: 5000 });
 
+  step("資料夾全文搜尋：建立索引（含子資料夾）、多關鍵字搜尋、跳頁並清除索引");
+  const searchRoot = join(work, "全文搜尋");
+  const searchSub = join(searchRoot, "子資料夾");
+  mkdirSync(searchSub, { recursive: true });
+  {
+    const doc1 = new mupdf.PDFDocument();
+    const font1 = doc1.addSimpleFont(new mupdf.Font("Helvetica"));
+    doc1.insertPage(-1, doc1.addPage([0, 0, 595, 842], 0, { Font: { F1: font1 } }, "BT /F1 14 Tf 72 700 Td (Quarterly Revenue Report page one content) Tj ET"));
+    writeFileSync(join(searchRoot, "doc1.pdf"), doc1.saveToBuffer("").asUint8Array());
+
+    const doc2 = new mupdf.PDFDocument();
+    const font2 = doc2.addSimpleFont(new mupdf.Font("Helvetica"));
+    doc2.insertPage(-1, doc2.addPage([0, 0, 595, 842], 0, { Font: { F1: font2 } }, "BT /F1 14 Tf 72 700 Td (Annual Revenue Summary for stakeholders) Tj ET"));
+    writeFileSync(join(searchSub, "doc2.pdf"), doc2.saveToBuffer("").asUint8Array());
+  }
+  await menu("folder-search");
+  await page.locator(".dialog").waitFor();
+  await mockOpen([searchRoot]);
+  await page.locator(".dialog .field button", { hasText: "選擇資料夾…" }).click();
+  await page.locator(".dialog button", { hasText: "建立索引" }).waitFor({ timeout: 5000 });
+  await page.locator(".dialog button", { hasText: "建立索引" }).click();
+  await page.waitForFunction(() => /已索引 2 個檔案/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 60000 });
+
+  await page.locator(".dialog input[placeholder*='關鍵字']").fill("Revenue");
+  await page.waitForFunction(() => /找到 2 筆/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+  let resultsText = await page.locator(".folder-search-results").textContent();
+  assert.ok(resultsText.includes("doc1.pdf") && resultsText.includes("doc2.pdf"), `兩個檔案都應命中：${resultsText}`);
+
+  await page.locator(".dialog input[placeholder*='關鍵字']").fill("Quarterly");
+  await page.waitForFunction(() => /找到 1 筆/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+  resultsText = await page.locator(".folder-search-results").textContent();
+  assert.ok(resultsText.includes("doc1.pdf") && !resultsText.includes("doc2.pdf"), `只有 doc1 應命中「Quarterly」：${resultsText}`);
+
+  await page.locator(".folder-search-results li button").first().click();
+  await waitTabName("doc1.pdf");
+
+  step("資料夾全文搜尋：重新開啟對話框沿用既有索引，並可清除索引");
+  await menu("folder-search");
+  await page.locator(".dialog").waitFor();
+  await mockOpen([searchRoot]);
+  await page.locator(".dialog .field button", { hasText: "選擇資料夾…" }).click();
+  await page.waitForFunction(() => /已索引 2 個檔案/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator(".dialog button", { hasText: "清除索引" }).click();
+  await page.locator(".dialog").last().waitFor();
+  await page.locator(".dialog").last().locator(".primary", { hasText: "確定" }).click();
+  await page.waitForFunction(() => !document.querySelector(".dialog")?.textContent?.includes("已索引"), null, { timeout: 5000 });
+  assert.ok((await page.locator(".dialog button", { hasText: "建立索引" }).count()) === 1, "清除索引後按鈕應變回「建立索引」");
+  await page.locator(".dialog button", { hasText: "取消" }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");

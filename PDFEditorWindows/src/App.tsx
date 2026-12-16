@@ -12,6 +12,7 @@ import { Viewer } from "./components/Viewer";
 import { openDialog } from "./components/dialogs/openDialog";
 import { openImageEditor } from "./components/dialogs/ImageEditorDialog";
 import { BatchDialog } from "./components/dialogs/BatchDialog";
+import { FolderSearchDialog } from "./components/dialogs/FolderSearchDialog";
 import { openMergeBook } from "./components/dialogs/MergeBookDialog";
 import { Compare } from "./components/Compare";
 
@@ -33,6 +34,7 @@ registerCommands({
   "redaction-rules": () => openDialog("redaction-rules"),
   "table-extract": () => openDialog("table-extract"),
   "image-edit": () => openImageEditor(),
+  "folder-search": () => showModal<void>((done) => <FolderSearchDialog done={done} />),
   shortcuts: () => openDialog("shortcuts"),
   about: () => openDialog("about"),
 });

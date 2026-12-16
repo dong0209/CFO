@@ -312,3 +312,10 @@ hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 .compare-diff-highlight.diff-insert { background: rgba(34, 163, 90, 0.35); }
 .compare-diff-highlight.diff-delete { background: rgba(211, 59, 59, 0.35); }
 .compare-diff-highlight.diff-replace { background: rgba(210, 161, 0, 0.35); }
+
+/* 資料夾全文搜尋 */
+.folder-search-results { margin-top: 10px; max-height: 280px; overflow-y: auto; }
+.folder-search-results ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.folder-search-results li button { width: 100%; text-align: left; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); cursor: pointer; }
+.folder-search-file { font-weight: 600; }
+.folder-search-context { flex-basis: 100%; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }

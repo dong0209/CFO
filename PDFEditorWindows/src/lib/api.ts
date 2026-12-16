@@ -1,4 +1,5 @@
 import type { FontRequest } from "../engine/fonts";
+import type { FolderIndex } from "../engine/folderSearch";
 import type { TableCellValue } from "../engine/types";
 
 export interface LoadedFile {
@@ -33,6 +34,15 @@ export interface DesktopApi {
   chooseFolder(title: string): Promise<string | null>;
   /** 列出資料夾中（僅該層）的 PDF 檔案完整路徑 */
   listPdfs(folder: string): Promise<string[]>;
+  /** 遞迴列出資料夾（含子資料夾）中所有 PDF 及其修改時間／大小；某個子資料夾讀取失敗（例如網路磁碟機中斷）時會略過並列在 errors 中，不中斷整體掃描 */
+  listPdfsRecursive(folder: string): Promise<{ files: Array<{ path: string; mtimeMs: number; size: number }>; errors: string[] }>;
+  /** 資料夾全文搜尋索引：存放於使用者資料夾，不會修改來源 PDF */
+  searchIndex: {
+    get(root: string): Promise<FolderIndex | null>;
+    put(root: string, index: FolderIndex): Promise<void>;
+    /** root 為 null 時清除所有資料夾的索引 */
+    clear(root: string | null): Promise<void>;
+  };
   /** 在 parent 下建立子資料夾並回傳其路徑 */
   ensureFolder(parent: string, name: string): Promise<string>;
   writeFile(path: string, data: Uint8Array | string): Promise<void>;

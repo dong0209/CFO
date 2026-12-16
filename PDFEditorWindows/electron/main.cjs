@@ -84,6 +84,71 @@ const userDir = () => app.getPath("userData");
 const recentFile = () => path.join(userDir(), "recent.json");
 const signatureDir = () => path.join(userDir(), "signatures");
 const stampDir = () => path.join(userDir(), "stamps");
+const searchIndexDir = () => path.join(userDir(), "search-index");
+
+// MARK: - 資料夾全文搜尋：遞迴列出 PDF、索引讀寫
+
+const crypto = require("node:crypto");
+
+/** 遞迴列出資料夾（含子資料夾）中所有 PDF 及其修改時間／大小，供索引判斷是否需要重新處理。
+ *  某個子資料夾讀取失敗（例如已中斷連線的網路磁碟機）時略過該層並記錄下來，不會中斷整體掃描。 */
+async function listPdfsRecursive(root) {
+  const files = [];
+  const errors = [];
+  async function walk(dir) {
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      errors.push(`${dir}：${error?.message ?? "無法讀取"}`);
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".pdf")) {
+        try {
+          const stat = await fsp.stat(full);
+          files.push({ path: full, mtimeMs: stat.mtimeMs, size: stat.size });
+        } catch (error) {
+          errors.push(`${full}：${error?.message ?? "無法讀取"}`);
+        }
+      }
+    }
+  }
+  await walk(root);
+  return { files, errors };
+}
+
+function indexFilePath(root) {
+  const hash = crypto.createHash("sha1").update(root).digest("hex");
+  return path.join(searchIndexDir(), `${hash}.json`);
+}
+
+async function readSearchIndex(root) {
+  try {
+    const stored = JSON.parse(await fsp.readFile(indexFilePath(root), "utf8"));
+    return stored && stored.root === root ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeSearchIndex(root, index) {
+  await fsp.mkdir(searchIndexDir(), { recursive: true });
+  const temp = `${indexFilePath(root)}.${process.pid}.tmp`;
+  await fsp.writeFile(temp, JSON.stringify(index));
+  await fsp.rename(temp, indexFilePath(root));
+}
+
+async function clearSearchIndex(root) {
+  if (root) {
+    await fsp.rm(indexFilePath(root), { force: true });
+    return;
+  }
+  await fsp.rm(searchIndexDir(), { recursive: true, force: true });
+}
 
 // 簽名與印章圖片的加密存放：若系統支援 safeStorage 就加密寫入 .enc，否則回退為明碼 .png（舊版資料一律相容讀取）。
 async function listStoredImages(dir) {
@@ -258,6 +323,12 @@ function registerIpc() {
     const names = (await fsp.readdir(folder)).filter((n) => n.toLowerCase().endsWith(".pdf"));
     return names.sort((a, b) => a.localeCompare(b, "zh-Hant", { numeric: true })).map((n) => path.join(folder, n));
   });
+
+  // 資料夾全文搜尋：遞迴列出 PDF、索引讀寫（唯讀原始檔案，索引存放於使用者資料夾）
+  ipcMain.handle("folder:list-pdfs-recursive", (_e, folder) => listPdfsRecursive(folder));
+  ipcMain.handle("search:index-get", (_e, root) => readSearchIndex(root));
+  ipcMain.handle("search:index-put", (_e, root, index) => writeSearchIndex(root, index));
+  ipcMain.handle("search:index-clear", (_e, root) => clearSearchIndex(root));
 
   ipcMain.handle("folder:ensure", async (_e, parent, name) => {
     const dir = path.join(parent, name);
