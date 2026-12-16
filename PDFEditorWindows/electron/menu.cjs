@@ -18,6 +18,7 @@ const TOOLS = [
   ["redact", "塗黑遮蓋", "X"],
   ["image", "圖片", ""],
   ["signature", "簽名", ""],
+  ["stamp", "印章", ""],
   ["eraser", "橡皮擦", "E"],
 ];
 
@@ -127,6 +128,7 @@ function buildMenu({ send, recent, openRecent }) {
         item("影像編輯此頁…", "image-edit", "CmdOrCtrl+E"),
         { type: "separator" },
         item("簽名…", "signatures"),
+        item("印章與戳記庫…", "stamps"),
         item("浮水印…", "watermark"),
         item("頁碼與頁首頁尾…", "page-numbers"),
         item("移除浮水印與頁碼", "remove-stamps"),

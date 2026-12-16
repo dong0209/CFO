@@ -26,6 +26,7 @@ registerCommands({
   watermark: () => openDialog("watermark"),
   "page-numbers": () => openDialog("page-numbers"),
   signatures: () => openDialog("signatures"),
+  stamps: () => openDialog("stamps"),
   ocr: () => openDialog("ocr"),
   "redaction-rules": () => openDialog("redaction-rules"),
   "image-edit": () => openImageEditor(),

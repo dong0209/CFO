@@ -53,7 +53,7 @@ type Done = (value: void) => void;
 
 type Scope = "all" | "selected" | "custom";
 
-function usePageScope(tab: DocTab) {
+export function usePageScope(tab: DocTab) {
   const [scope, setScope] = useState<Scope>("all");
   const [custom, setCustom] = useState("");
   const parsed = scope === "custom" ? parsePageRanges(custom, tab.info.pageCount) : null;

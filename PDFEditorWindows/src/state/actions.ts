@@ -597,6 +597,7 @@ export function selectTool(tool: Tool) {
     tool,
     color: TOOL_DEFAULT_COLORS[tool] ?? s.color,
     pendingImage: tool === s.tool ? s.pendingImage : null,
+    pendingStamp: tool === s.tool ? s.pendingStamp : null,
   }));
   const tab = activeTab();
   if (tab) updateTab(tab.key, { textSelection: null });

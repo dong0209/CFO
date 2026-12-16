@@ -413,6 +413,52 @@ try {
     assert.ok(!texts[0].includes("A123456789"), "存檔後身分證字號應已被永久移除");
   }
 
+  step("印章：使用內建樣式蓋到全部頁面，再套用騎縫章");
+  const stampTarget = join(work, "蓋章.pdf");
+  {
+    const doc = new mupdf.PDFDocument();
+    const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+    for (let i = 1; i <= 2; i++) doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, `BT /F1 14 Tf 72 740 Td (Stamp target ${i}) Tj ET`));
+    writeFileSync(stampTarget, doc.saveToBuffer("").asUint8Array());
+  }
+  await openFiles([stampTarget]);
+  await waitTabName("蓋章.pdf");
+  await page.waitForSelector(".page-canvas", { timeout: 15000 });
+  await menu("stamps");
+  await page.locator(".dialog").waitFor();
+  await page.waitForFunction(() => !document.querySelector('.dialog button.primary')?.disabled, null, { timeout: 5000 });
+  await page.locator(".dialog .primary", { hasText: "在頁面上點一下蓋章" }).click();
+  await page.waitForSelector(".pending-image", { timeout: 5000 });
+  let stampBox = await pageBox(0);
+  await page.mouse.click(...stampBox.at(300, 400));
+  await page.waitForTimeout(500);
+  const stamped = join(work, "蓋章 完成.pdf");
+  await saveAs(stamped);
+  {
+    const doc = mupdf.Document.openDocument(readFileSync(stamped), "application/pdf");
+    for (let i = 0; i < 2; i++) {
+      const annots = doc.loadPage(i).getAnnotations();
+      assert.equal(annots.length, 1, `第 ${i + 1} 頁應有 1 個印章`);
+      assert.equal(annots[0].getType(), "Stamp");
+    }
+  }
+
+  await menu("stamps");
+  await page.locator(".dialog").waitFor();
+  await page.waitForFunction(() => !document.querySelector('.dialog button.primary')?.disabled, null, { timeout: 5000 });
+  await page.locator(".dialog button", { hasText: "套用騎縫章" }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 10000 });
+  await page.waitForTimeout(300);
+  const bridged = join(work, "騎縫章 完成.pdf");
+  await saveAs(bridged);
+  {
+    const doc = mupdf.Document.openDocument(readFileSync(bridged), "application/pdf");
+    for (let i = 0; i < 2; i++) {
+      const annots = doc.loadPage(i).getAnnotations();
+      assert.equal(annots.length, 2, `第 ${i + 1} 頁應有原本的印章與騎縫章共 2 個`);
+    }
+  }
+
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");

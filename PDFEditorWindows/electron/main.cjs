@@ -1,5 +1,5 @@
 // Electron 主程序：視窗、選單、檔案存取、列印、簽名與最近開啟檔案。
-const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, shell, safeStorage } = require("electron");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
@@ -59,6 +59,46 @@ function pdfArgs(argv) {
 const userDir = () => app.getPath("userData");
 const recentFile = () => path.join(userDir(), "recent.json");
 const signatureDir = () => path.join(userDir(), "signatures");
+const stampDir = () => path.join(userDir(), "stamps");
+
+// 簽名與印章圖片的加密存放：若系統支援 safeStorage 就加密寫入 .enc，否則回退為明碼 .png（舊版資料一律相容讀取）。
+async function listStoredImages(dir) {
+  let names;
+  try {
+    names = await fsp.readdir(dir);
+  } catch {
+    return [];
+  }
+  const items = [];
+  for (const name of names.sort()) {
+    const full = path.join(dir, name);
+    if (name.endsWith(".png")) {
+      items.push({ id: name, data: new Uint8Array(await fsp.readFile(full)) });
+    } else if (name.endsWith(".enc") && safeStorage.isEncryptionAvailable()) {
+      try {
+        const base64 = safeStorage.decryptString(await fsp.readFile(full));
+        items.push({ id: name, data: new Uint8Array(Buffer.from(base64, "base64")) });
+      } catch {
+        // 無法解密（例如換了使用者或電腦）就略過，不讓整個清單失敗
+      }
+    }
+  }
+  return items;
+}
+
+async function addStoredImage(dir, prefix, data) {
+  await fsp.mkdir(dir, { recursive: true });
+  if (safeStorage.isEncryptionAvailable()) {
+    const encrypted = safeStorage.encryptString(Buffer.from(data).toString("base64"));
+    await fsp.writeFile(path.join(dir, `${prefix}-${Date.now()}.enc`), encrypted);
+  } else {
+    await fsp.writeFile(path.join(dir, `${prefix}-${Date.now()}.png`), Buffer.from(data));
+  }
+}
+
+async function removeStoredImage(dir, id) {
+  await fsp.rm(path.join(dir, path.basename(id)), { force: true });
+}
 
 function readRecent() {
   try {
@@ -239,21 +279,13 @@ function registerIpc() {
   ipcMain.handle("recent:add", (_e, filePath) => addRecent(filePath));
   ipcMain.handle("recent:clear", () => writeRecent([]));
 
-  ipcMain.handle("signatures:list", async () => {
-    try {
-      const names = (await fsp.readdir(signatureDir())).filter((n) => n.endsWith(".png")).sort();
-      return Promise.all(names.map(async (name) => ({ id: name, data: new Uint8Array(await fsp.readFile(path.join(signatureDir(), name))) })));
-    } catch {
-      return [];
-    }
-  });
-  ipcMain.handle("signatures:add", async (_e, data) => {
-    await fsp.mkdir(signatureDir(), { recursive: true });
-    await fsp.writeFile(path.join(signatureDir(), `signature-${Date.now()}.png`), data);
-  });
-  ipcMain.handle("signatures:remove", async (_e, id) => {
-    await fsp.rm(path.join(signatureDir(), path.basename(id)), { force: true });
-  });
+  ipcMain.handle("signatures:list", () => listStoredImages(signatureDir()));
+  ipcMain.handle("signatures:add", (_e, data) => addStoredImage(signatureDir(), "signature", data));
+  ipcMain.handle("signatures:remove", (_e, id) => removeStoredImage(signatureDir(), id));
+
+  ipcMain.handle("stamps:list", () => listStoredImages(stampDir()));
+  ipcMain.handle("stamps:add", (_e, data) => addStoredImage(stampDir(), "stamp", data));
+  ipcMain.handle("stamps:remove", (_e, id) => removeStoredImage(stampDir(), id));
 
   ipcMain.handle("window:set-title", (_e, title) => mainWindow?.setTitle(title ? `${title} - ${APP_TITLE}` : APP_TITLE));
   ipcMain.handle("window:initial-files", () => {

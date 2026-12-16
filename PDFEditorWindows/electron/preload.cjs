@@ -29,6 +29,11 @@ contextBridge.exposeInMainWorld("api", {
     add: (data) => ipcRenderer.invoke("signatures:add", data),
     remove: (id) => ipcRenderer.invoke("signatures:remove", id),
   },
+  stamps: {
+    list: () => ipcRenderer.invoke("stamps:list"),
+    add: (data) => ipcRenderer.invoke("stamps:add", data),
+    remove: (id) => ipcRenderer.invoke("stamps:remove", id),
+  },
   setTitle: (title) => ipcRenderer.invoke("window:set-title", title),
   initialFiles: () => ipcRenderer.invoke("window:initial-files"),
   confirmClose: () => ipcRenderer.invoke("window:confirm-close"),

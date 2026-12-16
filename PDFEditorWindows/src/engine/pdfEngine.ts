@@ -472,6 +472,75 @@ export class PdfEngine {
     });
   }
 
+  /**
+   * 印章或戳記：與 {@link addImage} 相同的自訂外觀方式，但可設定透明度與旋轉角度，並一次套用到多個頁面
+   * （同一個相對位置與大小）。旋轉完全在外觀內容串流中完成（以外觀框中心為軸心），外觀框本身維持
+   * 1:1 對應頁面 Rect，避免 MuPDF 依外觀框自動縮放造成的變形；代價是旋轉角度較大時圖片四角可能被
+   * 外觀框裁切，屬已知限制。
+   */
+  addStamp(id: number, pageIndices: number[], rect: Rect, image: Uint8Array, opacity: number, angle: number): number[] {
+    return this.op(id, "蓋章", (doc) => {
+      const imageRef = doc.addImage(new mupdf.Image(image));
+      return pageIndices.map((pageIndex) => {
+        const page = this.page(id, pageIndex);
+        const annot = page.createAnnotation("Stamp");
+        annot.setContents("印章");
+        annot.update();
+        annot.setRect(rect);
+        const [x0, y0, x1, y1] = annot.getRect();
+        const w = x1 - x0;
+        const h = y1 - y0;
+        const xobjects = doc.newDictionary();
+        xobjects.put("Img", imageRef);
+        annot.setAppearance(null, null, uprightMatrix(pageRotation(page), w, h), [0, 0, w, h], { XObject: xobjects }, `q ${stampMatrix(angle, w, h).map(fmt).join(" ")} cm /Img Do Q`);
+        annot.setOpacity(Math.min(1, Math.max(0, opacity)));
+        const obj = annot.getObject();
+        obj.put(ROLE_KEY, "stamp");
+        obj.put(CUSTOM_AP_KEY, true);
+        return obj.asIndirect();
+      });
+    });
+  }
+
+  /**
+   * 騎縫章：把印章圖片依頁數切成等寬直條，分別蓋在每一頁的同一邊緣；多頁疊齊裁切後可看出連續的圖案。
+   * `edge` 決定蓋在頁面左緣或右緣，`bandCenterY`／`bandHeight` 決定蓋章的垂直位置與高度（頁面座標）。
+   */
+  addBridgeStamp(id: number, pageIndices: number[], image: Uint8Array, edge: "left" | "right", bandCenterY: number, bandHeight: number, totalWidth: number): number[] {
+    return this.op(id, "騎縫章", (doc) => {
+      const source = new mupdf.Image(image).toPixmap();
+      const iw = source.getWidth();
+      const ih = source.getHeight();
+      const n = Math.max(1, pageIndices.length);
+      const stripWidth = totalWidth / n;
+      return pageIndices.map((pageIndex, i) => {
+        const page = this.page(id, pageIndex);
+        const [bx0, , bx1] = page.getBounds();
+        const pw = bx1 - bx0;
+        const sx0 = (i / n) * iw;
+        const sx1 = ((i + 1) / n) * iw;
+        const strip = source.warp([[sx0, 0], [sx1, 0], [sx1, ih], [sx0, ih]], Math.max(1, Math.round(stripWidth * 2)), Math.max(1, Math.round(bandHeight * 2)));
+        const stripPng = strip.asPNG().slice();
+        const x0 = edge === "right" ? pw - stripWidth : 0;
+        const rect: Rect = [x0, bandCenterY - bandHeight / 2, x0 + stripWidth, bandCenterY + bandHeight / 2];
+        const annot = page.createAnnotation("Stamp");
+        annot.setContents("騎縫章");
+        annot.update();
+        annot.setRect(rect);
+        const [rx0, ry0, rx1, ry1] = annot.getRect();
+        const w = rx1 - rx0;
+        const h = ry1 - ry0;
+        const xobjects = doc.newDictionary();
+        xobjects.put("Img", doc.addImage(new mupdf.Image(stripPng)));
+        annot.setAppearance(null, null, uprightMatrix(pageRotation(page), w, h), [0, 0, w, h], { XObject: xobjects }, `q ${fmt(w)} 0 0 ${fmt(h)} 0 0 cm /Img Do Q`);
+        const obj = annot.getObject();
+        obj.put(ROLE_KEY, "stamp");
+        obj.put(CUSTOM_AP_KEY, true);
+        return obj.asIndirect();
+      });
+    });
+  }
+
   imageSize(image: Uint8Array): [number, number] {
     const img = new mupdf.Image(image);
     return [img.getWidth(), img.getHeight()];
@@ -2478,6 +2547,17 @@ function uprightMatrix(rotation: number, w: number, h: number): Matrix {
     default:
       return [1, 0, 0, 1, 0, 0];
   }
+}
+
+/** 印章外觀內容串流矩陣：以 w×h 外觀框的中心為軸心旋轉 `angle` 度（角度制），再貼滿整個外觀框。 */
+function stampMatrix(angle: number, w: number, h: number): Matrix {
+  const r = (angle * Math.PI) / 180;
+  const cos = Math.cos(r);
+  const sin = Math.sin(r);
+  const center: Matrix = [w, 0, 0, h, -w / 2, -h / 2];
+  const rotate: Matrix = [cos, sin, -sin, cos, 0, 0];
+  const recenter: Matrix = [1, 0, 0, 1, w / 2, h / 2];
+  return concat(concat(center, rotate), recenter);
 }
 
 function safe<T>(fn: () => T, fallback: T): T {

@@ -255,6 +255,7 @@ export function annotationLabel(a: AnnotInfo): string {
   if (a.role === "whiteout") return "白底遮蓋";
   if (a.role === "signature") return "簽名";
   if (a.role === "image") return "圖片";
+  if (a.role === "stamp") return "印章";
   if (a.type === "Line" && a.lineEnd && a.lineEnd !== "None") return "箭頭";
   return TYPE_NAMES[a.type] ?? a.type;
 }

@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from "react";
-import type { DocInfo, Quad, SaveOptions, SearchHit } from "../engine/types";
+import type { DocInfo, Quad, Rect, SaveOptions, SearchHit } from "../engine/types";
 
 export type Tool =
   | "select" | "edittext" | "highlight" | "underline" | "strikeout"
   | "note" | "textbox" | "ink"
   | "rectangle" | "ellipse" | "line" | "arrow"
-  | "whiteout" | "redact" | "image" | "signature" | "eraser";
+  | "whiteout" | "redact" | "image" | "signature" | "stamp" | "eraser";
 
 export type SidebarTab = "thumbnails" | "outline" | "annotations" | "search";
 export type Layout = "continuous" | "twoUp";
@@ -50,6 +50,17 @@ export interface PendingImage {
   url: string;
 }
 
+export interface PendingStamp {
+  data: Uint8Array;
+  width: number;
+  height: number;
+  opacity: number;
+  angle: number;
+  /** 非 null 時，點一下會把同一個相對位置與大小的章同時蓋到這些頁面（依目前頁面的點擊位置套用）。 */
+  pageIndices: number[] | null;
+  url: string;
+}
+
 export interface AppState {
   tabs: DocTab[];
   activeKey: string | null;
@@ -59,6 +70,9 @@ export interface AppState {
   fontSize: number;
   fillShapes: boolean;
   pendingImage: PendingImage | null;
+  pendingStamp: PendingStamp | null;
+  /** 最近一次手動蓋章的位置與大小，供「套用到其他頁面」不必再點一次。 */
+  lastStampRect: Rect | null;
   sidebar: boolean;
   sidebarTab: SidebarTab;
   compare: boolean;
@@ -92,6 +106,8 @@ let state: AppState = {
   fontSize: 14,
   fillShapes: false,
   pendingImage: null,
+  pendingStamp: null,
+  lastStampRect: null,
   sidebar: true,
   sidebarTab: "thumbnails",
   compare: false,

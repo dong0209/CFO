@@ -45,6 +45,11 @@ export interface DesktopApi {
     add(data: Uint8Array): Promise<void>;
     remove(id: string): Promise<void>;
   };
+  stamps: {
+    list(): Promise<Array<{ id: string; data: Uint8Array }>>;
+    add(data: Uint8Array): Promise<void>;
+    remove(id: string): Promise<void>;
+  };
   setTitle(title: string): Promise<void>;
   initialFiles(): Promise<string[]>;
   confirmClose(): Promise<void>;

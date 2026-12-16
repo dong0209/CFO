@@ -77,6 +77,7 @@ const TOOL_GROUPS: Array<Array<[Tool, string, string, string]>> = [
   [
     ["image", "圖片", "image", ""],
     ["signature", "簽名", "signature", ""],
+    ["stamp", "印章", "stamp", ""],
     ["eraser", "橡皮擦", "eraser", "E"],
   ],
 ];
@@ -94,7 +95,8 @@ export function Toolbar({ tab }: { tab: DocTab }) {
   const fontSize = useStore((s) => s.fontSize);
   const fillShapes = useStore((s) => s.fillShapes);
   const pending = useStore((s) => s.pendingImage);
-  const usesColor = !["select", "whiteout", "redact", "image", "signature", "eraser"].includes(tool);
+  const pendingStamp = useStore((s) => s.pendingStamp);
+  const usesColor = !["select", "whiteout", "redact", "image", "signature", "stamp", "eraser"].includes(tool);
   const usesWidth = ["ink", "rectangle", "ellipse", "line", "arrow"].includes(tool);
 
   return (
@@ -137,6 +139,7 @@ export function Toolbar({ tab }: { tab: DocTab }) {
                 onClick={() => {
                   selectTool(id);
                   if (id === "signature" && !pending) openDialog("signatures");
+                  if (id === "stamp" && !pendingStamp) openDialog("stamps");
                 }}
               >
                 <Icon name={icon} />
@@ -173,9 +176,15 @@ export function Toolbar({ tab }: { tab: DocTab }) {
         )}
         {tool === "redact" && <button className="text-button" onClick={applyRedactions}>套用遮蓋</button>}
         {tool === "signature" && <button className="text-button" onClick={() => openDialog("signatures")}>管理簽名…</button>}
+        {tool === "stamp" && <button className="text-button" onClick={() => openDialog("stamps")}>印章與戳記庫…</button>}
         {pending && (
           <span className="pending-image">
             <img src={pending.url} alt="" /> 在頁面上點一下以放置
+          </span>
+        )}
+        {pendingStamp && (
+          <span className="pending-image">
+            <img src={pendingStamp.url} alt="" /> 在頁面上點一下以放置{pendingStamp.pageIndices ? `（套用到 ${pendingStamp.pageIndices.length} 頁）` : ""}
           </span>
         )}
       </div>
@@ -228,6 +237,7 @@ const HINTS: Record<Tool, string> = {
   redact: "框選要移除的區域，再按「套用遮蓋」永久移除內容",
   image: "在頁面上點一下以選擇並放置圖片",
   signature: "在頁面上點一下以放置簽名",
+  stamp: "在頁面上點一下以蓋章",
   eraser: "點一下註解即可刪除",
 };
 

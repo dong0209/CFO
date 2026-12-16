@@ -7,7 +7,7 @@ import { api, type ResolvedFont } from "../lib/api";
 import { engine } from "../lib/engine";
 import { recognizeRegion } from "../lib/ocr";
 import { goToPage, mutate, refresh, selectTool } from "../state/actions";
-import { type DocTab, hexToRgb, rgbToHex, setState, toast, updateTab, useStore } from "../state/store";
+import { type DocTab, hexToRgb, type PendingStamp, rgbToHex, setState, toast, updateTab, useStore } from "../state/store";
 import { downloadableFamilies, describeFont, type FontChoice, fontData, AUTO_FONT, previewFamily, resolveChoice, resolveFallback } from "../lib/fonts";
 import { FontControls, type FontSettings } from "./FontControls";
 import { prompt } from "./Modal";
@@ -42,6 +42,7 @@ export function PageView({ tab, pageIndex, scale }: Props) {
   const fontSize = useStore((s) => s.fontSize);
   const fillShapes = useStore((s) => s.fillShapes);
   const pendingImage = useStore((s) => s.pendingImage);
+  const pendingStamp = useStore((s) => s.pendingStamp);
   const [annots, setAnnots] = useState<AnnotInfo[]>([]);
   const [widgets, setWidgets] = useState<WidgetInfo[]>([]);
   const [links, setLinks] = useState<LinkInfo[]>([]);
@@ -214,6 +215,14 @@ export function PageView({ tab, pageIndex, scale }: Props) {
         }
         return;
       }
+      case "stamp": {
+        if (pendingStamp) {
+          await placeStamp(p, pendingStamp);
+          setState({ pendingStamp: null });
+          selectTool("select");
+        }
+        return;
+      }
       case "eraser": {
         const hit = topAnnot(p, () => true);
         if (hit) await mutate("無法刪除註解", () => engine.deleteAnnotation(engineId, pageIndex, hit.id));
@@ -234,6 +243,17 @@ export function PageView({ tab, pageIndex, scale }: Props) {
     if (size[1] > maxH) size = [(maxH * w) / h, maxH];
     const rect: Rect = [p[0] - size[0] / 2, p[1] - size[1] / 2, p[0] + size[0] / 2, p[1] + size[1] / 2];
     await mutate("無法插入圖片", () => engine.addImage(engineId, pageIndex, rect, data, isSignature));
+  };
+
+  const placeStamp = async (p: Point, stamp: PendingStamp) => {
+    const targetWidth = Math.min(180, info.width * 0.4);
+    let size: Point = [targetWidth, (targetWidth * stamp.height) / Math.max(stamp.width, 1)];
+    const maxH = info.height * 0.6;
+    if (size[1] > maxH) size = [(maxH * stamp.width) / stamp.height, maxH];
+    const rect: Rect = [p[0] - size[0] / 2, p[1] - size[1] / 2, p[0] + size[0] / 2, p[1] + size[1] / 2];
+    const pages = stamp.pageIndices ?? [pageIndex];
+    await mutate("無法蓋章", () => engine.addStamp(engineId, pages, rect, stamp.data, stamp.opacity, stamp.angle));
+    setState({ lastStampRect: rect });
   };
 
   const lastSelect = useRef(0);
