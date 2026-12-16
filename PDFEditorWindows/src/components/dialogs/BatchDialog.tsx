@@ -33,6 +33,8 @@ export function BatchDialog({ done }: { done: Done }) {
   const [level, setLevel] = useState<CompressLevel>("medium");
   const [watermarkText, setWatermarkText] = useState("機密");
   const [template, setTemplate] = useState("{n} / {total}");
+  const [startAt, setStartAt] = useState(1);
+  const [continuous, setContinuous] = useState(false);
   const [format, setFormat] = useState<ImageFormat>("png");
   const [dpi, setDpi] = useState(150);
 
@@ -57,7 +59,7 @@ export function BatchDialog({ done }: { done: Done }) {
       case "watermark":
         return { kind: "watermark", options: { text: watermarkText || "機密", fontSize: 48, color: hexToRgb("#e03131"), opacity: 0.25, angle: 45 } };
       case "page-numbers":
-        return { kind: "page-numbers", options: { template: template || "{n}", startAt: 1, position: "bottomCenter", fontSize: 10, color: hexToRgb("#000000"), margin: 28 } };
+        return { kind: "page-numbers", options: { template: template || "{n}", startAt, position: "bottomCenter", fontSize: 10, color: hexToRgb("#000000"), margin: 28 }, continuous };
       case "images":
         return { kind: "images", format, dpi };
       default:
@@ -115,10 +117,23 @@ export function BatchDialog({ done }: { done: Done }) {
         </label>
       )}
       {op === "page-numbers" && (
-        <label className="field">
-          <span>頁碼樣板</span>
-          <input value={template} onChange={(e) => setTemplate(e.target.value)} placeholder="{n} / {total}" />
-        </label>
+        <>
+          <label className="field">
+            <span>頁碼樣板</span>
+            <input value={template} onChange={(e) => setTemplate(e.target.value)} placeholder="{n} / {total}" />
+          </label>
+          <p className="hint">
+            {"{n}"}（{"{n:4}"} 可補零）、{"{total}"}、{"{date}"}、{"{filename}"} 皆可使用；其餘文字為前綴／後綴。
+          </p>
+          <label className="field">
+            <span>起始頁碼</span>
+            <input type="number" min={0} value={startAt} onChange={(e) => setStartAt(Number(e.target.value) || 0)} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={continuous} onChange={(e) => setContinuous(e.target.checked)} />
+            跨檔案連續編號（依下方列出的檔案順序接續頁碼，而不是每個檔案都從起始頁碼重新算起）
+          </label>
+        </>
       )}
       {op === "images" && (
         <>

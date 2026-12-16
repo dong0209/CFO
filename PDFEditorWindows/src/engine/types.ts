@@ -120,6 +120,10 @@ export interface PageNumberOptions {
   fontSize: number;
   color: RGB;
   margin: number;
+  /** 供樣板中的 `{filename}` 使用；留空則該符號替換為空字串。 */
+  filename?: string;
+  /** 供樣板中的 `{total}` 使用；留空則以「這份文件的頁數＋起始頁碼-1」計算。用於跨檔案連續編號時填入所有檔案的總頁數。 */
+  totalOverride?: number;
 }
 
 export interface OcrLine {

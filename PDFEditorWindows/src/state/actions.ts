@@ -279,7 +279,7 @@ export function baseName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-function stem(tab: DocTab): string {
+export function stem(tab: DocTab): string {
   return tab.name.replace(/\.pdf$/i, "");
 }
 
@@ -408,7 +408,7 @@ export type BatchOp =
   | { kind: "remove-security" }
   | { kind: "compress"; level: CompressLevel }
   | { kind: "watermark"; options: WatermarkOptions }
-  | { kind: "page-numbers"; options: PageNumberOptions }
+  | { kind: "page-numbers"; options: PageNumberOptions; continuous: boolean }
   | { kind: "images"; format: ImageFormat; dpi: number };
 
 const BATCH_OP_TITLES: Record<BatchOp["kind"], string> = {
@@ -428,6 +428,24 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "").replace(/(\d{8})(\d{4})/, "$1-$2");
   const outDir = await guard("無法建立輸出資料夾", () => api().ensureFolder(outputRoot, `${BATCH_OP_TITLES[op.kind]} ${stamp}`));
   if (!outDir) return;
+
+  // 跨檔案連續編號：先開啟每個檔案一次取得頁數算出總頁數，再於正式處理時依序往後接續頁碼
+  let runningStart = op.kind === "page-numbers" ? op.options.startAt : 0;
+  let continuousTotal: number | undefined;
+  if (op.kind === "page-numbers" && op.continuous) {
+    let sum = 0;
+    for (const path of files) {
+      try {
+        const file = await api().readFile(path);
+        const opened = await engine.open(file.data);
+        if (!opened.needsPassword) sum += (await engine.info(opened.id)).pageCount;
+        await engine.close(opened.id).catch(() => {});
+      } catch {
+        // 無法開啟的檔案不計入總頁數；正式處理階段會再次嘗試並列入結果報告
+      }
+    }
+    continuousTotal = sum + runningStart - 1;
+  }
 
   let ok = 0;
   let skipped = 0;
@@ -467,8 +485,15 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
           } else if (op.kind === "compress") {
             data = await engine.compress(engineId, op.level, {});
           } else {
-            if (op.kind === "watermark") await engine.addWatermark(engineId, pages, op.options);
-            else await engine.addPageNumbers(engineId, pages, op.options);
+            if (op.kind === "watermark") {
+              await engine.addWatermark(engineId, pages, op.options);
+            } else {
+              const options = op.continuous
+                ? { ...op.options, startAt: runningStart, totalOverride: continuousTotal, filename: fileStem }
+                : { ...op.options, filename: fileStem };
+              await engine.addPageNumbers(engineId, pages, options);
+              if (op.continuous) runningStart += pageCount;
+            }
             data = await engine.save(engineId, {});
           }
           await api().writeFiles(outDir, [{ name: `${fileStem}.pdf`, data }]);

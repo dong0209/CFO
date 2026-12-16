@@ -3,7 +3,7 @@ import { PAGE_NUMBER_PRESETS, indicesFromRanges, parsePageRanges, renderPageNumb
 import type { CompressLevel, DocMetadata, ImageFormat, StampPosition } from "../../engine/types";
 import { engine } from "../../lib/engine";
 import { lastOcrLanguage, type OcrLanguage, OCR_LANGUAGES, runOcr } from "../../lib/ocr";
-import { compressDocument, exportImages, mutate, splitDocument, targetPages } from "../../state/actions";
+import { compressDocument, exportImages, mutate, splitDocument, stem, targetPages } from "../../state/actions";
 import { type DocTab, hexToRgb, updateTab } from "../../state/store";
 import { Dialog } from "../Modal";
 
@@ -153,7 +153,7 @@ export function PageNumberDialog({ tab, done }: { tab: DocTab; done: Done }) {
       confirmDisabled={!template.trim() || !pages.length}
       onConfirm={() => {
         done();
-        mutate("無法加入頁碼", (t) => engine.addPageNumbers(t.engineId, pages, { template, startAt, position, fontSize, margin, color: hexToRgb(color) }));
+        mutate("無法加入頁碼", (t) => engine.addPageNumbers(t.engineId, pages, { template, startAt, position, fontSize, margin, color: hexToRgb(color), filename: stem(t) }));
       }}
     >
       <label className="field">
@@ -170,8 +170,8 @@ export function PageNumberDialog({ tab, done }: { tab: DocTab; done: Done }) {
         </select>
       </label>
       <p className="hint">
-        {"{n}"} 代表頁碼、{"{total}"} 代表總頁數；不含這些符號即為一般頁首頁尾文字。預覽：
-        <strong>{renderPageNumber(template, startAt, tab.info.pageCount + startAt - 1)}</strong>
+        {"{n}"} 代表頁碼（{"{n:4}"} 可補零到 4 位）、{"{total}"} 代表總頁數、{"{date}"} 代表今天日期、{"{filename}"} 代表檔名；不含這些符號的文字即為一般前綴／後綴。預覽：
+        <strong>{renderPageNumber(template, startAt, tab.info.pageCount + startAt - 1, { filename: stem(tab) })}</strong>
       </p>
       <label className="field">
         <span>起始頁碼</span>

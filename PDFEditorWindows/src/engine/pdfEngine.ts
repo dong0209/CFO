@@ -728,11 +728,11 @@ export class PdfEngine {
 
   addPageNumbers(id: number, pages: number[], options: PageNumberOptions): void {
     this.op(id, "頁碼", (doc) => {
-      const total = doc.countPages() + options.startAt - 1;
+      const total = options.totalOverride ?? doc.countPages() + options.startAt - 1;
       for (const index of pages) {
         const page = this.load(doc, index);
         const [x0, y0, x1, y1] = page.getBounds();
-        const text = renderPageNumber(options.template, index + options.startAt, total);
+        const text = renderPageNumber(options.template, index + options.startAt, total, { filename: options.filename });
         const width = this.textWidth(text) * options.fontSize;
         const origin = stampOrigin(options.position, width, options.fontSize, { width: x1 - x0, height: y1 - y0 }, options.margin);
         this.appendText(doc, page, [{ text, matrix: textMatrix(origin, options.fontSize) }], options.color, 1, false, "pagenumber");

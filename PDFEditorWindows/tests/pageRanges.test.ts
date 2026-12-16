@@ -31,6 +31,15 @@ describe("頁碼範圍", () => {
   it("頁碼樣板", () => {
     expect(renderPageNumber("第 {n} 頁，共 {total} 頁", 3, 12)).toBe("第 3 頁，共 12 頁");
   });
+
+  it("頁碼樣板：補零、日期、檔名", () => {
+    expect(renderPageNumber("{n:4}", 7, 100)).toBe("0007");
+    expect(renderPageNumber("{n:4}", 12345, 100000)).toBe("12345");
+    expect(renderPageNumber("{date}", 1, 1, { date: new Date(2025, 0, 9) })).toBe("2025-01-09");
+    expect(renderPageNumber("{filename}-{n:3}", 2, 5, { filename: "報告" })).toBe("報告-002");
+    expect(renderPageNumber("{filename}", 1, 1)).toBe("");
+    expect(renderPageNumber("文件 {n} / {total}（{filename}）", 2, 9, { filename: "A" })).toBe("文件 2 / 9（A）");
+  });
 });
 
 describe("矩陣", () => {

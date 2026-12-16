@@ -459,6 +459,44 @@ try {
     }
   }
 
+  step("批次頁碼：跨檔案連續編號");
+  const contDir = join(work, "連續編號");
+  mkdirSync(contDir, { recursive: true });
+  const contA = join(contDir, "文件A.pdf");
+  const contB = join(contDir, "文件B.pdf");
+  {
+    const docA = new mupdf.PDFDocument();
+    const fontA = docA.addSimpleFont(new mupdf.Font("Helvetica"));
+    for (let i = 1; i <= 2; i++) docA.insertPage(-1, docA.addPage([0, 0, 595, 842], 0, { Font: { F1: fontA } }, `BT /F1 14 Tf 72 740 Td (A${i}) Tj ET`));
+    writeFileSync(contA, docA.saveToBuffer("").asUint8Array());
+    const docB = new mupdf.PDFDocument();
+    const fontB = docB.addSimpleFont(new mupdf.Font("Helvetica"));
+    for (let i = 1; i <= 3; i++) docB.insertPage(-1, docB.addPage([0, 0, 595, 842], 0, { Font: { F1: fontB } }, `BT /F1 14 Tf 72 740 Td (B${i}) Tj ET`));
+    writeFileSync(contB, docB.saveToBuffer("").asUint8Array());
+  }
+  await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, contDir);
+  await menu("batch");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .field button").nth(0).click();
+  await page.waitForFunction(() => /找到 \d+ 個/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator(".dialog .field button").nth(1).click();
+  await page.locator(".dialog .radio", { hasText: "加入頁碼" }).locator("input").check();
+  await page.locator(".dialog .field", { hasText: "頁碼樣板" }).locator("input").fill("{filename} {n:2}/{total}");
+  await page.locator(".dialog .check", { hasText: "跨檔案連續編號" }).locator("input").check();
+  await page.locator(".dialog .primary", { hasText: "開始處理" }).click();
+  await page.locator('.dialog:has-text("批次處理結果")').waitFor({ timeout: 30000 });
+  await page.locator(".dialog .primary", { hasText: "確定" }).click();
+  await page.waitForTimeout(300);
+  {
+    const outDir = readdirSync(contDir).map((n) => join(contDir, n)).find((p) => statSync(p).isDirectory() && p.includes("加入頁碼"));
+    assert.ok(outDir, "應建立批次輸出子資料夾");
+    const textOf = (file, pageIndex) => mupdf.Document.openDocument(readFileSync(join(outDir, file)), "application/pdf").loadPage(pageIndex).toStructuredText("").asText();
+    assert.ok(textOf("文件A.pdf", 0).includes("文件A 01/5"), "檔案 A 第 1 頁應為 01/5");
+    assert.ok(textOf("文件A.pdf", 1).includes("文件A 02/5"), "檔案 A 第 2 頁應為 02/5");
+    assert.ok(textOf("文件B.pdf", 0).includes("文件B 03/5"), "檔案 B 應接續檔案 A 的頁碼，第 1 頁應為 03/5");
+    assert.ok(textOf("文件B.pdf", 2).includes("文件B 05/5"), "檔案 B 最後一頁應為 05/5（總頁數為兩檔案相加）");
+  }
+
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");

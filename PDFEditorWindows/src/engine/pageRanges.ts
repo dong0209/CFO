@@ -49,11 +49,32 @@ export function moveItems<T>(items: T[], source: number[], destination: number):
   return remaining;
 }
 
-export const PAGE_NUMBER_PRESETS = ["{n}", "第 {n} 頁", "{n} / {total}", "第 {n} 頁，共 {total} 頁", "Page {n} of {total}"];
+export const PAGE_NUMBER_PRESETS = [
+  "{n}", "第 {n} 頁", "{n} / {total}", "第 {n} 頁，共 {total} 頁", "Page {n} of {total}",
+  "{filename}-{n:4}", "{date} 第 {n} 頁",
+];
 
-/** 頁碼樣板：`{n}` 為頁碼、`{total}` 為總頁數。 */
-export function renderPageNumber(template: string, page: number, total: number): string {
-  return template.replaceAll("{n}", String(page)).replaceAll("{total}", String(total));
+export interface PageNumberContext {
+  /** 不含副檔名的檔名，供 `{filename}` 使用；留空則該符號替換為空字串。 */
+  filename?: string;
+  /** 固定的日期，供 `{date}` 使用與測試；預設為目前時間。 */
+  date?: Date;
+}
+
+function formatDate(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+/**
+ * 頁碼樣板：`{n}` 為頁碼（`{n:4}` 可補零到 4 位）、`{total}` 為總頁數、`{date}` 為今天日期（YYYY-MM-DD）、
+ * `{filename}` 為檔名（不含副檔名）；其餘文字原樣保留，可作為前綴／後綴。
+ */
+export function renderPageNumber(template: string, page: number, total: number, context: PageNumberContext = {}): string {
+  return template
+    .replace(/\{n(?::(\d+))?\}/g, (_, width) => (width ? String(page).padStart(Number(width), "0") : String(page)))
+    .replaceAll("{total}", String(total))
+    .replaceAll("{date}", formatDate(context.date ?? new Date()))
+    .replaceAll("{filename}", context.filename ?? "");
 }
 
 export function chunk(pageCount: number, perFile: number): Array<[number, number]> {

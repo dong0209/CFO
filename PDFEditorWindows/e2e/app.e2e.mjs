@@ -189,6 +189,7 @@ try {
   await page.locator(".dialog button.primary").click();
   await page.waitForTimeout(600);
   await menu("page-numbers");
+  await page.locator(".dialog input").first().fill("{filename}-{n:3}／共 {total} 頁");
   await page.locator(".dialog button.primary").click();
   await page.waitForTimeout(800);
   await shot("02-註解浮水印頁碼");
@@ -248,7 +249,7 @@ try {
     assert.ok(text.includes("機密文件"), "浮水印文字應存在");
     assert.ok(text.includes("第一章 Chapter 1"), "標題應已直接改寫");
     assert.ok(!text.includes("Page 1"), "原標題文字應被移除");
-    assert.ok(text.includes("第 1 頁，共 3 頁"), "頁碼應存在");
+    assert.ok(text.includes("範例文件-001／共 3 頁"), "頁碼樣板（檔名、補零頁碼、總頁數）應正確套用");
     assert.equal(doc.loadPage(2).getObject().get("Rotate").asNumber(), 90, "第三頁應已旋轉");
   }
 

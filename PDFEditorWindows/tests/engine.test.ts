@@ -168,6 +168,22 @@ describe("浮水印、頁碼與 OCR 文字層", () => {
     expect(engine.pageText(reopened, 0).trim()).toBe("Page 1");
   });
 
+  it("頁碼樣板支援補零、檔名與自訂總頁數（供跨檔案連續編號使用）", () => {
+    const { id } = engine.open(makePdf(2));
+    engine.addPageNumbers(id, [0, 1], {
+      template: "{filename}-{n:4}／共 {total} 頁",
+      startAt: 5,
+      totalOverride: 20,
+      filename: "報告",
+      position: "bottomCenter",
+      fontSize: 10,
+      color: [0, 0, 0],
+      margin: 30,
+    });
+    expect(engine.pageText(id, 0)).toContain("報告-0005／共 20 頁");
+    expect(engine.pageText(id, 1)).toContain("報告-0006／共 20 頁");
+  });
+
   it("旋轉頁面上的頁碼仍在畫面下方", () => {
     const { id } = engine.open(makePdf(1));
     engine.rotatePages(id, [0], 90);
