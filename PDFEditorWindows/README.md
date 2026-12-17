@@ -24,7 +24,7 @@
 
 ### 方式一：下載安裝檔
 
-每次推送到 GitHub 後，GitHub Actions 會在 Windows 上自動建置、執行單元測試與端對端測試，並產生安裝檔：
+每次推送到 GitHub 後，GitHub Actions 會在 Windows 上自動建置、執行單元測試與端對端測試，打包後還會實際啟動 win-unpacked 與免安裝版的執行檔，確認主視窗出現、能開啟 PDF、能匯出 Excel，才會產生安裝檔（避免開發環境能跑、但打包後因套件分類錯誤而一啟動就當掉的問題）：
 
 1. 到 repo 的 **Actions** 頁面，點選最新一次的「PDF 編輯器（Windows）」執行紀錄。
 2. 在頁面下方的 **Artifacts** 下載需要的版本並解壓縮：
@@ -44,6 +44,7 @@ npm start              # 建置並啟動
 npm test               # 單元測試（PDF 引擎）
 npm run e2e            # 端對端測試（需先 npm run build；Linux 請用 xvfb-run）
 npm run dist:win       # 產生 Windows 安裝檔（release/ 資料夾）
+npm run smoke:packaged -- release/win-unpacked/PDFEditor.exe   # 健檢打包後的執行檔（Windows 上執行；驗證主視窗、開啟 PDF、匯出 Excel）
 ```
 
 ## 使用說明

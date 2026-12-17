@@ -51,6 +51,13 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
+      - name: 健檢：實際啟動打包後的執行檔（win-unpacked 與免安裝版），確認主視窗出現、能開啟 PDF、能匯出 Excel
+        run: |
+          $unpacked = "release/win-unpacked/PDFEditor.exe"
+          $portable = (Get-ChildItem release -Filter "PDFEditor-Portable-*.exe" | Select-Object -First 1 -ExpandProperty FullName)
+          node e2e/smoke-packaged.mjs $unpacked $portable
+        shell: pwsh
+
       - name: 上傳 x64 安裝檔
         uses: actions/upload-artifact@v4
         with:

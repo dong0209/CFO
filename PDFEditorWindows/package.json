@@ -11,10 +11,14 @@
     "typecheck": "tsc -p .",
     "e2e": "node e2e/app.e2e.mjs && node e2e/more.e2e.mjs",
     "dist:win": "npm run build && electron-builder --win nsis portable --x64 --publish never",
+    "smoke:packaged": "node e2e/smoke-packaged.mjs",
     "build:mac-engine": "vite build --config vite.mac-engine.config.ts && vite build --config vite.mac-image-editor.config.ts"
   },
   "author": "PDF 編輯器",
   "license": "AGPL-3.0-or-later",
+  "dependencies": {
+    "exceljs": "^4.4.0"
+  },
   "devDependencies": {
     "@tesseract.js-data/chi_sim": "^1.0.0",
     "@tesseract.js-data/chi_tra": "^1.0.0",
@@ -26,7 +30,6 @@
     "@vitejs/plugin-react": "^6.1.1",
     "electron": "^44.4.5",
     "electron-builder": "^26.15.3",
-    "exceljs": "^4.4.0",
     "mupdf": "^1.28.1",
     "playwright-core": "^1.63.0",
     "react": "^19.3.0",
