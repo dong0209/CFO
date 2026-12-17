@@ -1020,6 +1020,109 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForSelector(".compare", { state: "detached", timeout: 5000 });
 
+  step("兩版文件差異比對：忽略每頁重複的頁首頁碼（第 13 點），並把整條刪除合併成一筆、邊界對齊到完整句子（第 14 點）");
+  const diffHeaderOld = join(work, "舊版頁首合約.pdf");
+  const diffHeaderNew = join(work, "新版頁首合約.pdf");
+  {
+    const makeDoc = (path, lines) => {
+      const doc = new mupdf.PDFDocument();
+      const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+      lines.forEach((line, i) => {
+        doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, `BT /F1 14 Tf 72 760 Td (Procurement Contract - Page ${i + 1}) Tj ET BT /F1 14 Tf 72 700 Td (${line}) Tj ET`));
+      });
+      writeFileSync(path, doc.saveToBuffer("").asUint8Array());
+    };
+    // 新版在最前面多一頁，造成後面每一頁的頁首頁碼都往後移一頁，但內文完全沒變、也沒有新增刪除。
+    makeDoc(diffHeaderOld, [
+      "Section one body text stays exactly the same across versions.",
+      "Section two body text also stays exactly the same across versions.",
+      "Section three body text remains unchanged between both versions.",
+    ]);
+    makeDoc(diffHeaderNew, [
+      "Inserted cover note only present in the new version of this document.",
+      "Section one body text stays exactly the same across versions.",
+      "Section two body text also stays exactly the same across versions.",
+      "Section three body text remains unchanged between both versions.",
+    ]);
+  }
+  await openFiles([diffHeaderOld, diffHeaderNew]);
+  await waitTabName("新版頁首合約.pdf");
+  await menu("compare");
+  await page.locator(".compare").waitFor({ timeout: 10000 });
+  await page.locator(".compare-top select").nth(0).selectOption({ label: "舊版頁首合約.pdf" });
+  await page.locator(".compare-top select").nth(1).selectOption({ label: "新版頁首合約.pdf" });
+  await page.locator(".compare-top .compare-sync", { hasText: "比對差異" }).locator("input").check();
+  await page.locator(".compare-top .compare-sync", { hasText: "忽略重複的頁首／頁尾／頁碼" }).locator("input").waitFor({ timeout: 5000 });
+  await page.locator(".compare-top button", { hasText: "開始比對" }).click();
+  await page.locator(".compare-diff-list li").first().waitFor({ timeout: 15000 });
+  const headerDiffText = await page.locator(".compare-diff-list").textContent();
+  assert.ok(!/Procurement Contract/.test(headerDiffText), `頁首頁碼本身不應列為差異：${headerDiffText}`);
+  assert.ok(/Inserted cover note/.test(headerDiffText), `真正新增的那一頁內容仍應列為差異：${headerDiffText}`);
+  await page.waitForFunction(() => /已忽略舊版 \d+ 行、新版 \d+ 行重複的頁首／頁尾／頁碼/.test(document.querySelector(".compare-diff-warning.muted")?.textContent || ""), null, { timeout: 5000 });
+
+  // 取消勾選「忽略重複的頁首／頁尾／頁碼」後重新比對，頁碼不同就會被當成差異列出來；
+  // 等候筆數變多（不是只等第一筆存在，否則可能讀到上一次比對、尚未更新的清單）才讀取內容。
+  await page.locator(".compare-top .compare-sync", { hasText: "忽略重複的頁首／頁尾／頁碼" }).locator("input").uncheck();
+  await page.locator(".compare-top button", { hasText: "開始比對" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".compare-diff-list li").length >= 2, null, { timeout: 15000 });
+  const rawHeaderDiffText = await page.locator(".compare-diff-list").textContent();
+  assert.ok(/共 3 筆差異/.test(rawHeaderDiffText), `不忽略頁首頁碼時，頁碼數字不同應額外列為差異：${rawHeaderDiffText}`);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".compare", { state: "detached", timeout: 5000 });
+
+  const diffClauseOld = join(work, "舊版條文合約.pdf");
+  const diffClauseNew = join(work, "新版條文合約.pdf");
+  {
+    // 一行文字太長會超出頁面寬度，結構化文字擷取不會取到跑出頁外的字元，所以要手動換行、
+    // 每行控制在頁寬以內（否則測試本身就會因為版面問題失真，而不是真的在測差異比對）。
+    const wrapWords = (text, maxLineLen = 60) => {
+      const words = text.split(" ");
+      const lines = [];
+      let current = "";
+      for (const word of words) {
+        if (current && (current + " " + word).length > maxLineLen) {
+          lines.push(current);
+          current = word;
+        } else {
+          current = current ? `${current} ${word}` : word;
+        }
+      }
+      if (current) lines.push(current);
+      return lines;
+    };
+    const makeClauseDoc = (path, text) => {
+      const doc = new mupdf.PDFDocument();
+      const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+      const lines = wrapWords(text);
+      const ops = lines.map((line, i) => `BT /F1 12 Tf 72 ${700 - i * 18} Td (${line}) Tj ET`).join("\n");
+      doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, ops));
+      writeFileSync(path, doc.saveToBuffer("").asUint8Array());
+    };
+    // Clause 9（整條）在新版被整條刪除；Clause 8 與 Clause 10 的編號數字相同、緊鄰在刪除內容前後，
+    // 容易讓演算法選到任意的切點，實測會多出或少掉邊界字元（例如把「Clause 9」的「9」切到另一段）。
+    const clauseOld =
+      "Clause 8: Both parties shall cooperate in good faith. Clause 9: The defaulting party shall pay liquidated damages equal to three times the monthly fee without any exception whatsoever. Clause 10: All remaining terms follow the attached schedule exactly as written.";
+    const clauseNew = "Clause 8: Both parties shall cooperate in good faith. Clause 10: All remaining terms follow the attached schedule exactly as written.";
+    makeClauseDoc(diffClauseOld, clauseOld);
+    makeClauseDoc(diffClauseNew, clauseNew);
+  }
+  await openFiles([diffClauseOld, diffClauseNew]);
+  await waitTabName("新版條文合約.pdf");
+  await menu("compare");
+  await page.locator(".compare").waitFor({ timeout: 10000 });
+  await page.locator(".compare-top select").nth(0).selectOption({ label: "舊版條文合約.pdf" });
+  await page.locator(".compare-top select").nth(1).selectOption({ label: "新版條文合約.pdf" });
+  await page.locator(".compare-top .compare-sync", { hasText: "比對差異" }).locator("input").check();
+  await page.locator(".compare-top button", { hasText: "開始比對" }).click();
+  await page.locator(".compare-diff-list li").first().waitFor({ timeout: 15000 });
+  const clauseEntryCount = await page.locator(".compare-diff-list li").count();
+  assert.equal(clauseEntryCount, 1, `整條刪除應合併成一筆，不應拆成兩段：目前列出 ${clauseEntryCount} 筆`);
+  const clauseDiffText = await page.locator(".compare-diff-list li").first().textContent();
+  assert.ok(/Clause\s?9:/.test(clauseDiffText) && clauseDiffText.trim().startsWith("刪除"), `應完整刪除整條 Clause 9，邊界對齊到完整句子：${clauseDiffText}`);
+  assert.ok(!/Clause\s?10/.test(clauseDiffText), `邊界不應多吃到下一條的內容：${clauseDiffText}`);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".compare", { state: "detached", timeout: 5000 });
+
   step("資料夾全文搜尋：建立索引（含子資料夾）、多關鍵字搜尋、跳頁並清除索引");
   const searchRoot = join(work, "全文搜尋");
   const searchSub = join(searchRoot, "子資料夾");

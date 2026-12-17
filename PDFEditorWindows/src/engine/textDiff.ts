@@ -239,6 +239,121 @@ export interface DiffOptions {
 }
 
 /**
+ * 在某個切點判斷「切在這裡自不自然」：切點前一個字元若是句尾／段落標點，表示在這裡切開最自然（例如
+ * 整句整段被刪除／新增時，應該切在標點之後，而不是切在下一句的中間）；分數越高表示切在這裡越自然。
+ */
+function boundaryScore(before: string | undefined, after: string | undefined): number {
+  if (before === undefined || after === undefined) return 6;
+  if (before === "\n") return 5;
+  if ("。！？.!?".includes(before)) return 4;
+  if ("，、；：,;:".includes(before)) return 3;
+  if (/\s/.test(before)) return 2;
+  if (!/[0-9A-Za-z\u4e00-\u9fff]/.test(before)) return 1;
+  return 0;
+}
+
+/** 搜尋邊界平移時最多往單一方向看幾個字元，避免在極長的重複字元區段上耗費過多時間。 */
+const MAX_SLIDE = 500;
+
+/**
+ * 把一段長度固定的單側（只在其中一邊有內容）區間，在允許的範圍內整段平移到邊界分數最高的位置。
+ * 平移合法的前提是平移後整份文字不變：往右移一格時，離開區間前緣的字元必須等於進入區間後緣的字元
+ * （反之亦然）；這正是刪除／新增的內容恰好與緊鄰文字重複時（例如條文編號、重複的頁首字樣）會出現
+ * 的情況，此時原始演算法選到的切點是任意的，不一定落在完整的詞語或段落邊界上。
+ */
+function slideWindow(chars: string[], start: number, length: number, minStart: number, maxStart: number): number {
+  if (length === 0 || minStart >= maxStart) return start;
+  let best = start;
+  let bestScore = boundaryScore(chars[start - 1], chars[start]) + boundaryScore(chars[start + length - 1], chars[start + length]);
+  let s = start;
+  for (let step = 0; step < MAX_SLIDE && s < maxStart && chars[s] === chars[s + length]; step++) {
+    s++;
+    const score = boundaryScore(chars[s - 1], chars[s]) + boundaryScore(chars[s + length - 1], chars[s + length]);
+    if (score > bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+  s = start;
+  for (let step = 0; step < MAX_SLIDE && s > minStart && chars[s - 1] === chars[s + length - 1]; step++) {
+    s--;
+    const score = boundaryScore(chars[s - 1], chars[s]) + boundaryScore(chars[s + length - 1], chars[s + length]);
+    if (score > bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+  return best;
+}
+
+/**
+ * 把只出現在單側的差異（純刪除／純新增）平移到最自然的詞語或段落邊界；平移時相鄰的 equal 區段邊界
+ * 也會跟著同步調整（兩種型態的平移量都是對稱的，equal 區段的左右長度不會因此失衡）。平移後若相鄰的
+ * equal 區段因此縮成 0 長度，代表兩筆原本分開的差異其實緊鄰在一起，會合併成一筆（邊界對齊到完整的
+ * 詞語或段落後，同一處差異就不會再被任意的切點拆成兩段）。「replace」（同時有刪除又有新增的變更）
+ * 兩側無法同時滿足平移的合法性前提，維持原樣，不做平移。
+ */
+function slideAndMergeBoundaries(spans: DiffSpan[], leftChars: string[], rightChars: string[]): DiffSpan[] {
+  const result = spans.map((s) => ({ ...s }));
+  for (let i = 0; i < result.length; i++) {
+    const span = result[i];
+    const prev = result[i - 1];
+    const next = result[i + 1];
+    // 平移時，吃進來的那一側字元之所以能保證沒有遺失，是因為另一側 equal 區段本身「左右文字相同」
+    // 的前提會自動把對應的字元釘住；只要前後其中一邊是文件開頭／結尾（沒有 equal 區段），這個保證就
+    // 不成立，平移可能會把本來屬於 equal 的字元整個吃掉卻沒有任何區段接住它。因此只在前後都確實是
+    // equal 區段時才平移，位於文件最前或最後一筆差異維持原樣。
+    if (prev?.kind !== "equal" || next?.kind !== "equal") continue;
+    if (span.kind === "delete") {
+      const length = span.leftEnd - span.leftStart;
+      const newStart = slideWindow(leftChars, span.leftStart, length, prev.leftStart, next.leftEnd - length);
+      const delta = newStart - span.leftStart;
+      if (delta !== 0) {
+        span.leftStart += delta;
+        span.leftEnd += delta;
+        // delete 右側是寬度 0 的定位點（沒有新增內容），但位置仍須與平移後的邊界對齊，
+        // 否則相鄰 equal 區段邊界各自平移後，點的位置會落在兩者之間形成缺口。
+        span.rightStart += delta;
+        span.rightEnd += delta;
+        prev.leftEnd += delta;
+        prev.rightEnd += delta;
+        next.leftStart += delta;
+        next.rightStart += delta;
+      }
+    } else if (span.kind === "insert") {
+      const length = span.rightEnd - span.rightStart;
+      const newStart = slideWindow(rightChars, span.rightStart, length, prev.rightStart, next.rightEnd - length);
+      const delta = newStart - span.rightStart;
+      if (delta !== 0) {
+        span.rightStart += delta;
+        span.rightEnd += delta;
+        // insert 左側是寬度 0 的定位點（沒有刪除內容），理由同上，位置要跟著平移。
+        span.leftStart += delta;
+        span.leftEnd += delta;
+        prev.leftEnd += delta;
+        prev.rightEnd += delta;
+        next.leftStart += delta;
+        next.rightStart += delta;
+      }
+    }
+  }
+
+  const merged: DiffSpan[] = [];
+  for (const span of result) {
+    if (span.kind === "equal" && span.leftStart === span.leftEnd && span.rightStart === span.rightEnd) continue;
+    const last = merged[merged.length - 1];
+    if (last && last.kind !== "equal" && span.kind !== "equal" && last.leftEnd === span.leftStart && last.rightEnd === span.rightStart) {
+      last.kind = last.kind === span.kind ? last.kind : "replace";
+      last.leftEnd = span.leftEnd;
+      last.rightEnd = span.rightEnd;
+    } else {
+      merged.push({ ...span });
+    }
+  }
+  return merged;
+}
+
+/**
  * 比對兩份文件已攤平（跨頁串接）的字元陣列，回傳差異區段列表（已依原始索引，含空白字元）。
  * `leftChars`／`rightChars` 應包含完整文字（含空白、換行），比對時會自動忽略空白差異。
  * 比對過程中會定期讓出控制權給事件迴圈（長文件也不會整個鎖住畫面），並可透過
@@ -257,13 +372,14 @@ export async function diffDocumentChars(leftChars: string[], rightChars: string[
     return isEnd ? map[filteredIndex - 1] + 1 : map[filteredIndex];
   };
 
-  return groups.map((g) => ({
+  const spans = groups.map((g) => ({
     kind: g.kind,
     leftStart: toOriginal(left.map, g.aStart, false),
     leftEnd: g.aStart === g.aEnd ? toOriginal(left.map, g.aStart, false) : toOriginal(left.map, g.aEnd, true),
     rightStart: toOriginal(right.map, g.bStart, false),
     rightEnd: g.bStart === g.bEnd ? toOriginal(right.map, g.bStart, false) : toOriginal(right.map, g.bEnd, true),
   }));
+  return slideAndMergeBoundaries(spans, leftChars, rightChars);
 }
 
 export interface DiffCharPage {
@@ -304,4 +420,72 @@ export function summarizeDiffSpans(spans: DiffSpan[], leftFlat: DiffCharPage[], 
       leftText: snippet(leftFlat, s.leftStart, s.leftEnd),
       rightText: snippet(rightFlat, s.rightStart, s.rightEnd),
     }));
+}
+
+interface LineChar {
+  ch: string;
+  page: number;
+  line: number;
+}
+
+/**
+ * 找出每一頁「第一行」與「最後一行」中，在多數頁面重複出現、只有數字不同的行（例如頁首的文件名稱、
+ * 頁尾的頁碼「第 N 頁」），視為頁首／頁尾／頁碼，回傳這些行的 `頁碼:行號` 識別字串，供比對時排除。
+ * 只檢查每頁的第一行與最後一行（頁首頁尾最常出現的位置），避免誤判內文中恰好重複的句子。
+ */
+export function detectHeaderFooterLines(flat: LineChar[]): Set<string> {
+  const textByLine = new Map<string, string[]>();
+  const linesByPage = new Map<number, number[]>();
+  for (const c of flat) {
+    const key = `${c.page}:${c.line}`;
+    const arr = textByLine.get(key);
+    if (arr) arr.push(c.ch);
+    else textByLine.set(key, [c.ch]);
+    const lines = linesByPage.get(c.page);
+    if (lines) {
+      if (lines[lines.length - 1] !== c.line) lines.push(c.line);
+    } else {
+      linesByPage.set(c.page, [c.line]);
+    }
+  }
+
+  const normalize = (text: string): string =>
+    [...text]
+      .map(normalizeDiffChar)
+      .join("")
+      .trim()
+      .replace(/\s+/g, " ")
+      .replace(/\d+/g, "#");
+
+  const pages = [...linesByPage.keys()];
+  const excluded = new Set<string>();
+  if (pages.length < 2) return excluded;
+  const threshold = Math.max(2, Math.ceil(pages.length / 2));
+
+  const scanPosition = (pick: (lines: number[]) => number | undefined) => {
+    const groups = new Map<string, string[]>();
+    for (const page of pages) {
+      const line = pick(linesByPage.get(page) ?? []);
+      if (line === undefined) continue;
+      const text = normalize((textByLine.get(`${page}:${line}`) ?? []).join(""));
+      if (!text) continue;
+      const key = `${page}:${line}`;
+      const list = groups.get(text);
+      if (list) list.push(key);
+      else groups.set(text, [key]);
+    }
+    for (const keys of groups.values()) {
+      if (keys.length >= threshold) for (const key of keys) excluded.add(key);
+    }
+  };
+
+  scanPosition((lines) => lines[0]);
+  scanPosition((lines) => lines[lines.length - 1]);
+  return excluded;
+}
+
+/** 排除 detectHeaderFooterLines 找出的頁首／頁尾／頁碼行，回傳過濾後的字元陣列（用於比對）。 */
+export function filterHeaderFooterChars<T extends { page: number; line: number }>(flat: T[], excluded: Set<string>): T[] {
+  if (excluded.size === 0) return flat;
+  return flat.filter((c) => !excluded.has(`${c.page}:${c.line}`));
 }

@@ -20,6 +20,7 @@ export function Compare() {
   const [rightKey, setRightKey] = useState<string>(() => tabs.find((t) => t.key !== (activeKey ?? tabs[0]?.key))?.key ?? tabs[1]?.key ?? tabs[0]?.key ?? "");
   const [sync, setSync] = useState(false);
   const [diffMode, setDiffMode] = useState(false);
+  const [ignoreHeaderFooter, setIgnoreHeaderFooter] = useState(true);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffResult, setDiffResult] = useState<DocumentDiffResult | null>(null);
   const [activeEntry, setActiveEntry] = useState<number | null>(null);
@@ -60,7 +61,7 @@ export function Compare() {
     if (!left || !right || left.key === right.key) return;
     setDiffLoading(true);
     try {
-      const result = await computeDocumentDiff(left, right);
+      const result = await computeDocumentDiff(left, right, ignoreHeaderFooter);
       setDiffResult(result);
     } catch (e) {
       if (!(e instanceof DiffCancelledError)) await guard("比對失敗", () => Promise.reject(e));
@@ -104,6 +105,11 @@ export function Compare() {
           <input type="checkbox" checked={diffMode} onChange={(e) => setDiffMode(e.target.checked)} /> 比對差異
         </label>
         {diffMode && (
+          <label className="check compare-sync" title="忽略在多數頁面重複出現、只有數字不同的頁首、頁尾與頁碼（例如「採購合約 第 N 頁」），不當作差異">
+            <input type="checkbox" checked={ignoreHeaderFooter} onChange={(e) => setIgnoreHeaderFooter(e.target.checked)} /> 忽略重複的頁首／頁尾／頁碼
+          </label>
+        )}
+        {diffMode && (
           <button onClick={runDiff} disabled={diffLoading || !left || !right || left.key === right.key}>
             {diffLoading ? "比對中…" : "開始比對"}
           </button>
@@ -123,6 +129,11 @@ export function Compare() {
           {diffResult.leftScannedPages.length > 0 && ` 舊版第 ${diffResult.leftScannedPages.map((p) => p + 1).join("、")} 頁`}
           {diffResult.rightScannedPages.length > 0 && ` 新版第 ${diffResult.rightScannedPages.map((p) => p + 1).join("、")} 頁`}
           ，建議先做文字辨識（OCR）再比對。
+        </div>
+      )}
+      {diffMode && diffResult && (diffResult.leftIgnoredHeaderFooterLines > 0 || diffResult.rightIgnoredHeaderFooterLines > 0) && (
+        <div className="compare-diff-warning muted">
+          已忽略舊版 {diffResult.leftIgnoredHeaderFooterLines} 行、新版 {diffResult.rightIgnoredHeaderFooterLines} 行重複的頁首／頁尾／頁碼，不當作差異（可取消勾選「忽略重複的頁首／頁尾／頁碼」後重新比對）。
         </div>
       )}
       <div className="compare-body">

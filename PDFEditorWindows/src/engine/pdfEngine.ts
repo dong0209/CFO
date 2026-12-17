@@ -415,9 +415,13 @@ export class PdfEngine {
     if (!this.hasText(id, pageIndex)) return [];
     const page = this.page(id, pageIndex);
     const chars: DiffChar[] = [];
+    let line = -1;
     page.toStructuredText("preserve-whitespace").walk({
+      beginLine() {
+        line++;
+      },
       onChar(c, _origin, _font, _size, quad) {
-        chars.push({ ch: c, rect: quadBounds(quad as Quad) });
+        chars.push({ ch: c, rect: quadBounds(quad as Quad), line });
       },
     });
     return chars;

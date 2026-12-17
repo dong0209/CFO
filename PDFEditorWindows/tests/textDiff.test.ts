@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { DiffCancelledError, diffDocumentChars, type DiffCharPage, normalizeDiffChar, summarizeDiffSpans } from "../src/engine/textDiff";
+import {
+  detectHeaderFooterLines, DiffCancelledError, diffDocumentChars, type DiffCharPage, filterHeaderFooterChars, normalizeDiffChar, summarizeDiffSpans,
+} from "../src/engine/textDiff";
+
+/** 依每頁的行文字組出帶 page／line 的字元陣列，模擬 extractDiffChars 的輸出（每行以 "|" 分隔）。 */
+function flattenLines(pages: string[][]): Array<{ ch: string; page: number; line: number }> {
+  const out: Array<{ ch: string; page: number; line: number }> = [];
+  pages.forEach((lines, page) => {
+    lines.forEach((text, line) => {
+      for (const ch of text) out.push({ ch, page, line });
+    });
+  });
+  return out;
+}
 
 function flatten(pagesText: string[]): DiffCharPage[] {
   return pagesText.flatMap((text, page) => [...text].map((ch) => ({ ch, page })));
@@ -133,6 +146,18 @@ describe("diffDocumentChars", () => {
     expect(leftCovered).toBe(left.length);
     expect(rightCovered).toBe(right.length);
   }, 120000);
+
+  it("刪掉一整條條文（與下一條的編號恰好共用相同字元「第」）時，應合併成一筆完整的刪除，不會拆成兩段或多出前後條文的殘留字元（第 14 點）", async () => {
+    const left =
+      "第8條：乙方應於每月五日前完成驗收並出具驗收報告予甲方確認。第9條：乙方違反本契約約定時，應賠償甲方懲罰性違約金，金額為月租金之三倍，且不得以任何理由拒絕給付。第10條：其餘條款依附件所載內容為準，雙方應共同遵守履行。";
+    const right = "第8條：乙方應於每月五日前完成驗收並出具驗收報告予甲方確認。第10條：其餘條款依附件所載內容為準，雙方應共同遵守履行。";
+    const result = await spans(left, right);
+    const nonEqual = result.filter((s) => s.kind !== "equal");
+    expect(nonEqual).toHaveLength(1);
+    expect(nonEqual[0].kind).toBe("delete");
+    const deletedText = [...left].slice(nonEqual[0].leftStart, nonEqual[0].leftEnd).join("");
+    expect(deletedText).toBe("第9條：乙方違反本契約約定時，應賠償甲方懲罰性違約金，金額為月租金之三倍，且不得以任何理由拒絕給付。");
+  });
 });
 
 describe("summarizeDiffSpans", () => {
@@ -214,5 +239,72 @@ describe("diffDocumentChars 正確性模糊測試（與獨立實作的 brute for
       expect(leftCovered).toBe(a.length);
       expect(rightCovered).toBe(b.length);
     }
+  });
+});
+
+describe("detectHeaderFooterLines／filterHeaderFooterChars（第 13 點）", () => {
+  it("找出每頁第一行重複出現、只有頁碼數字不同的頁首，並排除", () => {
+    const flat = flattenLines([
+      ["採購合約 第 1 頁", "本合約由甲方與乙方共同簽訂。"],
+      ["採購合約 第 2 頁", "雙方應依本合約內容誠信履行。"],
+      ["採購合約 第 3 頁", "如有爭議，應以台灣台北地方法院為管轄法院。"],
+    ]);
+    const excluded = detectHeaderFooterLines(flat);
+    expect(excluded.size).toBe(3);
+    expect(excluded.has("0:0")).toBe(true);
+    expect(excluded.has("1:0")).toBe(true);
+    expect(excluded.has("2:0")).toBe(true);
+    const filtered = filterHeaderFooterChars(flat, excluded);
+    expect(filtered.map((c) => c.ch).join("")).not.toContain("採購合約");
+    expect(filtered.map((c) => c.ch).join("")).toContain("本合約由甲方與乙方共同簽訂");
+  });
+
+  it("找出每頁最後一行重複出現的頁尾頁碼並排除，正文內容保留", () => {
+    const flat = flattenLines([
+      ["第一段內容。", "第 1 頁 / 共 3 頁"],
+      ["第二段內容。", "第 2 頁 / 共 3 頁"],
+      ["第三段內容。", "第 3 頁 / 共 3 頁"],
+    ]);
+    const excluded = detectHeaderFooterLines(flat);
+    const filtered = filterHeaderFooterChars(flat, excluded);
+    expect(filtered.map((c) => c.ch).join("")).not.toContain("共 3 頁");
+    expect(filtered.map((c) => c.ch).join("")).toContain("第一段內容");
+    expect(filtered.map((c) => c.ch).join("")).toContain("第三段內容");
+  });
+
+  it("只有一頁或完全不重複的內容不會被誤判為頁首頁尾", () => {
+    const onePage = flattenLines([["這是唯一一頁的內容，不應該被當成頁首頁尾排除。"]]);
+    expect(detectHeaderFooterLines(onePage).size).toBe(0);
+
+    const noRepeat = flattenLines([["第一頁開頭不一樣"], ["第二頁開頭也不一樣"], ["第三頁開頭還是不一樣"]]);
+    expect(detectHeaderFooterLines(noRepeat).size).toBe(0);
+  });
+
+  it("混合檔案實測：有頁首頁碼時，忽略後兩版文字相同；不忽略時，光是頁碼不同就會跑出一堆假差異（第 13 點）", async () => {
+    const leftPages = [
+      ["採購合約 第 1 頁", "本合約由甲方與乙方共同簽訂，雙方應依約履行義務。"],
+      ["採購合約 第 2 頁", "付款條件依雙方另行約定之付款辦法辦理。"],
+    ];
+    // 模擬新版文件前面多插入一頁、導致後面每頁頁碼都往後移一頁，但內文完全沒變：
+    const rightPages = [
+      ["採購合約 第 2 頁", "本合約由甲方與乙方共同簽訂，雙方應依約履行義務。"],
+      ["採購合約 第 3 頁", "付款條件依雙方另行約定之付款辦法辦理。"],
+    ];
+    const leftFlat = flattenLines(leftPages);
+    const rightFlat = flattenLines(rightPages);
+
+    const leftExcluded = detectHeaderFooterLines(leftFlat);
+    const rightExcluded = detectHeaderFooterLines(rightFlat);
+    const ignoredResult = await diffDocumentChars(
+      filterHeaderFooterChars(leftFlat, leftExcluded).map((c) => c.ch),
+      filterHeaderFooterChars(rightFlat, rightExcluded).map((c) => c.ch),
+    );
+    expect(ignoredResult.every((s) => s.kind === "equal")).toBe(true);
+
+    const rawResult = await diffDocumentChars(
+      leftFlat.map((c) => c.ch),
+      rightFlat.map((c) => c.ch),
+    );
+    expect(rawResult.some((s) => s.kind !== "equal")).toBe(true);
   });
 });

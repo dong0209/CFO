@@ -376,6 +376,8 @@ export interface EditorPageImage {
 export interface DiffChar {
   ch: string;
   rect: Rect;
+  /** 這個字元在該頁的第幾行（0 起算），供辨認每頁重複出現的頁首／頁尾／頁碼用。 */
+  line: number;
 }
 
 export type DiffSpanKind = "equal" | "insert" | "delete" | "replace";

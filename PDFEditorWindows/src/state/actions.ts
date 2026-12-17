@@ -1,7 +1,7 @@
 import { indicesFromRanges } from "../engine/pageRanges";
 import { scanText } from "../engine/redaction";
 import { buildConfidenceGrid, buildCsv, buildGrid, classifyGrid, concatGrids, concatParallel, detectColumnBoundaries } from "../engine/tableExtract";
-import { diffDocumentChars, type DiffEntry } from "../engine/textDiff";
+import { detectHeaderFooterLines, diffDocumentChars, type DiffEntry, filterHeaderFooterChars } from "../engine/textDiff";
 import type { CompressLevel, DiffChar, DiffSpan, ImageFormat, MergeBookItem, MergeBookOptions, PageNumberOptions, Rect, RedactionMatch, RedactionRuleDef, SaveOptions, WatermarkOptions } from "../engine/types";
 import { alertDialog, confirmDialog, hasOpenModal, prompt } from "../components/Modal";
 import { api, type LoadedFile } from "../lib/api";
@@ -422,6 +422,9 @@ export interface DocumentDiffResult {
   rightFlat: Array<DiffChar & { page: number }>;
   leftScannedPages: number[];
   rightScannedPages: number[];
+  /** 已排除（忽略）的頁首／頁尾／頁碼行數（各頁各算一行），依是否有排除可在畫面上提示。 */
+  leftIgnoredHeaderFooterLines: number;
+  rightIgnoredHeaderFooterLines: number;
 }
 
 let diffCancelRequested = false;
@@ -431,8 +434,13 @@ export function cancelDocumentDiff() {
   diffCancelRequested = true;
 }
 
-/** 比對兩份開啟中的文件，回傳差異區段與字元位置（供並排比較畫面標色與跳頁）。沒有文字層的頁面（掃描檔）會列在 scannedPages 中，不納入比對。可呼叫 cancelDocumentDiff() 中止。 */
-export async function computeDocumentDiff(leftTab: DocTab, rightTab: DocTab): Promise<DocumentDiffResult> {
+/**
+ * 比對兩份開啟中的文件，回傳差異區段與字元位置（供並排比較畫面標色與跳頁）。沒有文字層的頁面（掃描檔）
+ * 會列在 scannedPages 中，不納入比對。`ignoreHeaderFooter`（預設開啟）會在各自文件中找出在多數頁面
+ * 重複出現、只有數字不同的頁首／頁尾／頁碼行並排除，不當作差異；關閉後會把這些行一併納入比對。
+ * 可呼叫 cancelDocumentDiff() 中止。
+ */
+export async function computeDocumentDiff(leftTab: DocTab, rightTab: DocTab, ignoreHeaderFooter = true): Promise<DocumentDiffResult> {
   diffCancelRequested = false;
   const extractSide = async (tab: DocTab): Promise<{ flat: Array<DiffChar & { page: number }>; scanned: number[] }> => {
     const flat: Array<DiffChar & { page: number }> = [];
@@ -449,8 +457,22 @@ export async function computeDocumentDiff(leftTab: DocTab, rightTab: DocTab): Pr
     return { flat, scanned };
   };
   const [left, right] = await Promise.all([extractSide(leftTab), extractSide(rightTab)]);
-  const spans = await diffDocumentChars(left.flat.map((c) => c.ch), right.flat.map((c) => c.ch), { isCancelled: () => diffCancelRequested });
-  return { spans, leftFlat: left.flat, rightFlat: right.flat, leftScannedPages: left.scanned, rightScannedPages: right.scanned };
+
+  let leftFlat = left.flat;
+  let rightFlat = right.flat;
+  let leftIgnoredHeaderFooterLines = 0;
+  let rightIgnoredHeaderFooterLines = 0;
+  if (ignoreHeaderFooter) {
+    const leftExcluded = detectHeaderFooterLines(left.flat);
+    const rightExcluded = detectHeaderFooterLines(right.flat);
+    leftIgnoredHeaderFooterLines = leftExcluded.size;
+    rightIgnoredHeaderFooterLines = rightExcluded.size;
+    leftFlat = filterHeaderFooterChars(left.flat, leftExcluded);
+    rightFlat = filterHeaderFooterChars(right.flat, rightExcluded);
+  }
+
+  const spans = await diffDocumentChars(leftFlat.map((c) => c.ch), rightFlat.map((c) => c.ch), { isCancelled: () => diffCancelRequested });
+  return { spans, leftFlat, rightFlat, leftScannedPages: left.scanned, rightScannedPages: right.scanned, leftIgnoredHeaderFooterLines, rightIgnoredHeaderFooterLines };
 }
 
 /** 把差異清單匯出成 PDF 報告；未比對（掃描檔）的頁碼也會列在報告中。 */
