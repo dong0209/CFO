@@ -59,6 +59,25 @@ describe("建立表單欄位", () => {
     expect(widgets[1].getValue()).not.toBe("Yes");
   });
 
+  it("預設勾選的核取方塊外觀改用向量線條，不依賴任何字型（第 15 點：mupdf 預設會用未內嵌的 ZapfDingbats，Edge 可能顯示缺字方框）", () => {
+    const { id } = engine.open(makePdf(1));
+    engine.addFormField(id, 0, { kind: "checkbox", name: "同意條款", rect: [72, 700, 90, 718], defaultValue: "Yes" });
+
+    const bytes = engine.save(id);
+    const doc = reopenWithPlainMupdf(bytes);
+    const widget = doc.loadPage(0).getWidgets()[0];
+    const yesAppearance = widget.getObject().get("AP").get("N").get("Yes");
+    expect(yesAppearance.isNull()).toBe(false);
+
+    const resources = yesAppearance.get("Resources");
+    const usesFont = !resources.isNull() && !resources.get("Font").isNull();
+    expect(usesFont).toBe(false);
+
+    const content = Buffer.from(yesAppearance.readStream().asUint8Array()).toString();
+    expect(content).not.toContain("Tf"); // 不應呼叫文字繪製運算子
+    expect(content).toMatch(/[ml]\s/); // 應該用向量線條（moveto／lineto）畫出勾選符號
+  });
+
   it("建立下拉選單：選項清單與預設選取值正確存檔並讀回", () => {
     const { id } = engine.open(makePdf(1));
     engine.addFormField(id, 0, { kind: "dropdown", name: "部門", rect: [72, 700, 220, 724], options: ["業務部", "財務部", "工程部"], defaultValue: "財務部" });

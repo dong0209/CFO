@@ -934,6 +934,7 @@ export class PdfEngine {
         }
         if (flags) obj.put("Ff", flags);
         annot.update();
+        if (field.kind === "checkbox") replaceCheckboxAppearance(doc, obj, field.rect);
         acro.get("Fields").push(obj);
       }
 
@@ -3146,6 +3147,36 @@ export function freeTextRect(at: Point, text: string, fontSize: number): Rect {
 function escapeOption(value: string): string {
   if (/[,=]/.test(value)) throw new Error("密碼不可包含逗號或等號");
   return value;
+}
+
+/**
+ * mupdf 的 annot.update() 預設會用標準字型 ZapfDingbats（代碼 "3"）畫核取方塊勾選後的外觀；
+ * 這個字型未隨文件內嵌，Chrome 內建檢視器會自行代換正常顯示，但 Edge 的檢視器代換失敗時會顯示
+ * 缺字方框（第 15 點實測）。改成只用向量線條（moveto／lineto／stroke）畫勾選符號，外觀完全不依賴
+ * 任何字型，所有檢視器都會一致顯示。核取方塊未勾選（Off）狀態本來就沒有用到字型，不需要處理。
+ */
+function replaceCheckboxAppearance(doc: mupdf.PDFDocument, widgetObj: mupdf.PDFObject, rect: Rect): void {
+  const ap = widgetObj.get("AP");
+  if (ap.isNull()) return;
+  const normal = ap.get("N");
+  if (normal.isNull()) return;
+  const w = Math.abs(rect[2] - rect[0]);
+  const h = Math.abs(rect[3] - rect[1]);
+  if (w <= 0 || h <= 0) return;
+  const fmt = (n: number) => (Math.round(n * 1000) / 1000).toString();
+  const lineWidth = Math.max(1, Math.min(w, h) * 0.14);
+  const ops = [
+    `${fmt(lineWidth)} w`,
+    "0 g",
+    "1 J",
+    "1 j",
+    `${fmt(w * 0.2)} ${fmt(h * 0.5)} m`,
+    `${fmt(w * 0.42)} ${fmt(h * 0.26)} l`,
+    `${fmt(w * 0.82)} ${fmt(h * 0.76)} l`,
+    "S",
+  ].join("\n");
+  const checkmark = doc.addStream(ops, { Type: doc.newName("XObject"), Subtype: doc.newName("Form"), BBox: [0, 0, w, h], Resources: {} });
+  normal.put("Yes", checkmark);
 }
 
 function ensureDict(doc: mupdf.PDFDocument, parent: mupdf.PDFObject, key: string, inheritable = false): mupdf.PDFObject {

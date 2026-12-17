@@ -227,7 +227,7 @@ select.widget { color: #000; background: rgba(255, 255, 255, 0.85); }
 .signature-pad { background: #fff; border: 1px dashed #999; border-radius: 6px; touch-action: none; cursor: crosshair; display: block; }
 .signature-baseline { stroke: #ccc; }
 .warning { color: var(--danger); font-size: 12px; margin: 8px 0; font-weight: 600; }
-.redaction-layout { display: flex; gap: 14px; margin-top: 10px; }
+.redaction-layout { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; }
 .redaction-list { flex: 1; min-width: 280px; max-height: 420px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); }
 .redaction-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); cursor: pointer; }
 .redaction-row:last-child { border-bottom: none; }
@@ -321,7 +321,7 @@ hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 .folder-search-context { flex-basis: 100%; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 
 /* 建立表單欄位 */
-.form-field-layout { display: flex; gap: 16px; align-items: flex-start; }
+.form-field-layout { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
 .form-field-canvas-wrap { flex: none; }
 .form-field-canvas { position: relative; border: 1px solid var(--border); cursor: crosshair; background: var(--surface); }
 .form-field-panel { flex: 1; min-width: 220px; max-height: 480px; overflow-y: auto; }

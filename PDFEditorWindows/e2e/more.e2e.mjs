@@ -1226,6 +1226,55 @@ try {
   await page.locator(".dialog .dialog-buttons button", { hasText: /^取消$/ }).click();
   await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
+  step("建立表單欄位：預設勾選的核取方塊外觀改用向量線條、不依賴字型（第 15 點）；對話框在視窗寬度 960 時版面不會被切掉（第 16 點）");
+  const narrowFormBase = join(work, "表單底稿-窄視窗.pdf");
+  {
+    const blank = new mupdf.PDFDocument();
+    blank.insertPage(0, blank.addPage([0, 0, 595, 842], 0, {}, ""));
+    writeFileSync(narrowFormBase, blank.saveToBuffer("").asUint8Array());
+  }
+  await openFiles([narrowFormBase]);
+  await waitTabName("表單底稿-窄視窗.pdf");
+  await page.setViewportSize({ width: 960, height: 900 });
+  await page.waitForTimeout(300);
+  await menu("form-fields");
+  await page.locator(".dialog").waitFor();
+  {
+    // 第 16 點：視窗只有 960 寬時，對話框右側（表單欄位設定）面板仍要完整在畫面內，不能被切掉。
+    const panelBox = await page.locator(".form-field-panel").boundingBox();
+    assert.ok(panelBox.x + panelBox.width <= 960 + 0.5, `視窗寬 960 時，右側面板不應超出視窗：${JSON.stringify(panelBox)}`);
+    assert.ok(panelBox.width >= 200, `右側面板應有足夠寬度可操作，不應被壓縮到看不清楚：${JSON.stringify(panelBox)}`);
+  }
+  const narrowCanvasBox = await page.locator(".form-field-canvas").boundingBox();
+  const narrowScale = narrowCanvasBox.width / 595;
+  await drag([narrowCanvasBox.x + 72 * narrowScale, narrowCanvasBox.y + 700 * narrowScale], [narrowCanvasBox.x + 110 * narrowScale, narrowCanvasBox.y + 730 * narrowScale]);
+  await page.locator(".dialog select").selectOption("checkbox");
+  await page.locator(".dialog .field", { hasText: "欄位名稱" }).locator("input").fill("已勾選範例");
+  await page.locator(".dialog label.check", { hasText: "預設勾選" }).locator("input").check();
+  await page.locator(".dialog button.primary", { hasText: "新增欄位" }).click();
+  await page.waitForFunction(() => /這一頁已有 1 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+  await page.locator(".dialog .dialog-buttons button", { hasText: /^取消$/ }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+  await page.setViewportSize({ width: 1360, height: 900 }).catch(() => {});
+
+  const narrowFormOut = join(work, "表單底稿-窄視窗-已建立欄位.pdf");
+  await saveAs(narrowFormOut);
+  {
+    const doc = mupdf.Document.openDocument(readFileSync(narrowFormOut), "application/pdf").asPDF();
+    const fields = doc.getTrailer().get("Root").get("AcroForm").get("Fields");
+    let yesStream = null;
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields.get(i);
+      if (f.get("T").asString() === "已勾選範例") yesStream = f.get("AP").get("N").get("Yes");
+    }
+    assert.ok(yesStream && !yesStream.isNull(), "應找到「已勾選範例」核取方塊勾選後的外觀流");
+    const resources = yesStream.get("Resources");
+    const usesFont = !resources.isNull() && !resources.get("Font").isNull();
+    assert.ok(!usesFont, `勾選後的外觀不應依賴任何字型（例如未內嵌的 ZapfDingbats）：${resources.isNull() ? "null" : resources.toString()}`);
+    const content = Buffer.from(yesStream.readStream().asUint8Array()).toString();
+    assert.ok(/[ml]\s/.test(content) && !content.includes("Tf"), `外觀內容應只用向量線條（moveto／lineto）繪製，不應呼叫文字繪製運算子 Tf：${content}`);
+  }
+
   step("建立表單欄位：新增文字／核取方塊／下拉選單／選項按鈕群組，搬移與刪除，存檔後其他 PDF 讀取器仍可辨識");
   const formBase = join(work, "表單底稿.pdf");
   {
