@@ -3,7 +3,7 @@ import type { RedactionMatch, RedactionRuleDef } from "../../engine/types";
 import { api } from "../../lib/api";
 import { engine } from "../../lib/engine";
 import {
-  type BatchRedactionFileScan, baseName, guard, isBatchCancelRequested, resetBatchCancel, scanBatchRedactionFiles,
+  type BatchRedactionFileScan, baseName, guard, isBatchCancelRequested, resetBatchCancel, scanBatchRedactionFiles, scanImageTextForRedaction,
 } from "../../state/actions";
 import { setState } from "../../state/store";
 import { alertDialog, Dialog, showModal } from "../Modal";
@@ -14,37 +14,121 @@ const SOURCE_LABELS: Record<RedactionMatch["source"], string> = {
   widget: "表單欄位",
   bookmark: "書籤",
   metadata: "文件內容",
+  image: "圖片（OCR 辨識）",
 };
 
+/** 描述一個檔案裡有哪些頁是掃描檔、尚未檢查；用實際頁數分清是「全部」還是「部分」頁面。 */
 function scannedPagesLine(f: BatchRedactionFileScan): string {
-  return `${f.name}：第 ${f.scannedPages.map((p) => p + 1).join("、")} 頁`;
+  const allScanned = f.pageCount > 0 && f.scannedPages.length === f.pageCount;
+  const where = allScanned ? "全部" : `第 ${f.scannedPages.map((p) => p + 1).join("、")}`;
+  return `${f.name}：${where} ${f.scannedPages.length} 頁是掃描檔（共 ${f.pageCount} 頁）`;
+}
+
+function imagePagesLine(f: BatchRedactionFileScan): string {
+  return `${f.name}：第 ${f.imagePages.map((p) => p + 1).join("、")} 頁`;
+}
+
+/** 依 checkImages 選項，對掃描結果中「有文字層但頁面上還有圖片」的檔案，補做圖片內文字的 OCR 辨識並合併進命中清單。 */
+async function augmentWithImageMatches(
+  scan: BatchRedactionFileScan[],
+  rules: RedactionRuleDef[],
+  onProgress?: (done: number, total: number, current: string) => void,
+): Promise<void> {
+  const targets = scan.filter((f) => !f.error && f.imagePages.length > 0);
+  for (const [index, f] of targets.entries()) {
+    if (isBatchCancelRequested()) break;
+    onProgress?.(index, targets.length, f.name);
+    let engineId: number | null = null;
+    try {
+      const file = await api().readFile(f.path);
+      const opened = await engine.open(file.data);
+      engineId = opened.id;
+      const imageMatches = await scanImageTextForRedaction(engineId, f.imagePages, rules);
+      f.matches = [...f.matches, ...imageMatches];
+    } catch {
+      // 圖片 OCR 失敗不影響這個檔案原本已掃描到的文字命中，略過即可。
+    } finally {
+      if (engineId !== null) await engine.close(engineId).catch(() => {});
+    }
+  }
+  onProgress?.(targets.length, targets.length, "");
 }
 
 /**
  * 批次「依規則批次塗黑」：先掃描所有檔案列出命中清單（可逐筆取消勾選）與尚未檢查（沒有文字層）的
  * 頁面，確認後才正式套用；套用後對每個輸出檔重新搜尋一次，回報是否仍有殘留。
+ * checkImages 為真時，掃描階段會額外用 OCR 辨識頁面上圖片裡的文字並一併納入命中清單。
  */
-export async function runBatchRedact(files: string[], outputRoot: string, rules: RedactionRuleDef[]): Promise<void> {
+export async function runBatchRedact(
+  files: string[],
+  outputRoot: string,
+  rules: RedactionRuleDef[],
+  checkImages = false,
+): Promise<void> {
   if (!files.length) return;
-  const scan = await guard("掃描失敗", () => scanBatchRedactionFiles(files, rules));
+
+  resetBatchCancel();
+  setState({ progress: { title: "掃描中…", done: 0, total: files.length } });
+  const scan = await guard("掃描失敗", () =>
+    scanBatchRedactionFiles(files, rules, (done, total, current) =>
+      setState({ progress: { title: current ? `掃描中：${current}（${done + 1}/${total}）` : "掃描中…", done, total } }),
+    ),
+  );
+  setState({ progress: null });
   if (!scan) return;
 
+  if (checkImages && !isBatchCancelRequested()) {
+    const withImages = scan.filter((f) => !f.error && f.imagePages.length > 0);
+    if (withImages.length > 0) {
+      setState({ progress: { title: "辨識圖片內文字中…", done: 0, total: withImages.length } });
+      await guard("圖片文字辨識失敗", () =>
+        augmentWithImageMatches(scan, rules, (done, total, current) =>
+          setState({ progress: { title: current ? `辨識圖片中：${current}（${done + 1}/${total}）` : "辨識圖片內文字中…", done, total } }),
+        ),
+      );
+      setState({ progress: null });
+    }
+  }
+
   const openable = scan.filter((f) => !f.error);
+  const errored = scan.filter((f) => f.error);
   const scannedOnly = openable.filter((f) => f.scannedPages.length > 0);
+  const withImagePages = openable.filter((f) => f.imagePages.length > 0);
   const totalMatches = scan.reduce((n, f) => n + f.matches.length, 0);
 
   if (totalMatches === 0) {
-    const allScannedUnchecked = scannedOnly.length > 0 && openable.every((f) => f.matches.length === 0);
-    const lines = allScannedUnchecked
-      ? ["所有頁面都是掃描檔，尚未檢查內容是否有符合規則的資料——不是「沒有找到」，請先做文字辨識（OCR）再重新掃描：", "", ...scannedOnly.map(scannedPagesLine)]
-      : scannedOnly.length > 0
-        ? ["掃描所有檔案後沒有找到符合規則的內容，不會做任何變更。", "", "以下頁面是掃描檔、尚未檢查，建議先做文字辨識（OCR）再重新掃描：", ...scannedOnly.map(scannedPagesLine)]
-        : ["掃描所有檔案後沒有找到符合規則的內容，不會做任何變更。"];
+    const allScannedUnchecked =
+      scannedOnly.length > 0 && openable.every((f) => f.pageCount > 0 && f.scannedPages.length === f.pageCount);
+    const lines: string[] = [];
+    if (allScannedUnchecked) {
+      lines.push(
+        "所有檔案的所有頁面都是掃描檔，尚未檢查內容是否有符合規則的資料——不是「沒有找到」，請先做文字辨識（OCR）再重新掃描：",
+        "",
+        ...scannedOnly.map(scannedPagesLine),
+      );
+    } else {
+      lines.push("掃描所有可開啟的檔案後沒有找到符合規則的內容，不會做任何變更。");
+      if (scannedOnly.length > 0) {
+        lines.push("", "以下檔案有頁面是掃描檔、尚未檢查，建議先做文字辨識（OCR）再重新掃描一次：", ...scannedOnly.map(scannedPagesLine));
+      }
+    }
+    if (withImagePages.length > 0) {
+      lines.push(
+        "",
+        checkImages
+          ? "以下檔案的頁面上還有圖片，圖片內文字已用 OCR 辨識（辨識結果可能有誤差，請人工覆核）："
+          : "以下檔案的頁面上還有圖片，圖片內文字尚未檢查（可勾選「也用文字辨識檢查圖片內文字」再重新掃描）：",
+        ...withImagePages.map(imagePagesLine),
+      );
+    }
+    if (errored.length > 0) lines.push("", "以下檔案需要密碼或無法開啟，已略過：", ...errored.map((f) => `${f.name}：${f.error}`));
     await alertDialog("依規則批次塗黑", lines.join("\n"));
     return;
   }
 
-  const selection = await showModal<Map<string, RedactionMatch[]> | null>((done) => <BatchRedactionReviewDialog scan={scan} done={done} />);
+  const selection = await showModal<Map<string, RedactionMatch[]> | null>((done) => (
+    <BatchRedactionReviewDialog scan={scan} checkImages={checkImages} done={done} />
+  ));
   if (!selection) return;
 
   resetBatchCancel();
@@ -57,6 +141,7 @@ export async function runBatchRedact(files: string[], outputRoot: string, rules:
   let cancelled = 0;
   const problems: string[] = [];
   const residual: string[] = [];
+  let anyImageMatchApplied = false;
   setState({ progress: { title: "批次塗黑中…", done: 0, total: targets.length } });
   try {
     for (const [index, f] of targets.entries()) {
@@ -67,6 +152,7 @@ export async function runBatchRedact(files: string[], outputRoot: string, rules:
       }
       setState({ progress: { title: `處理中：${f.name}（${index + 1}/${targets.length}）`, done: index, total: targets.length } });
       const chosen = selection.get(f.path) ?? [];
+      if (chosen.some((m) => m.source === "image")) anyImageMatchApplied = true;
       let engineId: number | null = null;
       try {
         const file = await api().readFile(f.path);
@@ -92,20 +178,43 @@ export async function runBatchRedact(files: string[], outputRoot: string, rules:
   }
 
   for (const f of scan) {
-    if (f.error) problems.push(`${f.name}：${f.error}`);
-    else if (!targets.includes(f)) problems.push(`${f.name}：沒有勾選要套用的命中，已略過`);
+    if (f.error) continue;
+    if (targets.includes(f)) continue;
+    if (f.matches.length === 0) {
+      problems.push(f.scannedPages.length > 0 ? `${f.name}：掃描檔，尚未檢查，已略過` : `${f.name}：沒有找到相符內容，已略過`);
+    } else {
+      problems.push(`${f.name}：已取消全部命中，已略過`);
+    }
   }
+  if (errored.length > 0) problems.push(...errored.map((f) => `${f.name}：${f.error}`));
 
   const lines = [`完成 ${ok} 個檔案，已存到「${baseName(outDir)}」資料夾。`];
   if (cancelled) lines.push(`已取消，${cancelled} 個檔案未處理`);
-  if (scannedOnly.length) lines.push("", "以下頁面是掃描檔、尚未檢查，建議先做文字辨識（OCR）後重新執行一次：", ...scannedOnly.map(scannedPagesLine));
+  if (anyImageMatchApplied) {
+    lines.push(
+      "",
+      "⚠ 部分塗黑範圍來自圖片內文字的 OCR 辨識，辨識結果可能有誤差而認錯字（例如把「機密專案」認成「機密專對」導致漏塗），輸出後請人工覆核。",
+    );
+  }
+  if (scannedOnly.length) lines.push("", "以下檔案有頁面是掃描檔、尚未檢查，建議先做文字辨識（OCR）後重新執行一次：", ...scannedOnly.map(scannedPagesLine));
+  if (withImagePages.length && !checkImages) {
+    lines.push("", "以下檔案的頁面上還有圖片，圖片內文字尚未檢查：", ...withImagePages.map(imagePagesLine));
+  }
   if (residual.length) lines.push("", "⚠ 套用後重新搜尋仍有殘留，請人工確認：", ...residual);
   if (problems.length) lines.push("", ...problems.slice(0, 12));
   if (problems.length > 12) lines.push(`…等共 ${problems.length} 項`);
   await alertDialog("批次處理結果", lines.join("\n"));
 }
 
-function BatchRedactionReviewDialog({ scan, done }: { scan: BatchRedactionFileScan[]; done: (value: Map<string, RedactionMatch[]> | null) => void }) {
+function BatchRedactionReviewDialog({
+  scan,
+  checkImages,
+  done,
+}: {
+  scan: BatchRedactionFileScan[];
+  checkImages: boolean;
+  done: (value: Map<string, RedactionMatch[]> | null) => void;
+}) {
   const [checked, setChecked] = useState<Set<string>>(() => {
     const all = new Set<string>();
     for (const f of scan) f.matches.forEach((_, i) => all.add(`${f.path}::${i}`));
@@ -113,6 +222,7 @@ function BatchRedactionReviewDialog({ scan, done }: { scan: BatchRedactionFileSc
   });
 
   const scannedOnly = scan.filter((f) => !f.error && f.scannedPages.length > 0);
+  const withImagePages = scan.filter((f) => !f.error && f.imagePages.length > 0);
   const totalChecked = checked.size;
 
   const toggle = (key: string) => {
@@ -144,7 +254,13 @@ function BatchRedactionReviewDialog({ scan, done }: { scan: BatchRedactionFileSc
     >
       {scannedOnly.length > 0 && (
         <p className="warning">
-          以下頁面沒有文字層，是掃描檔，尚未檢查：{scannedOnly.map(scannedPagesLine).join("； ")}。建議先做文字辨識（OCR）再重新掃描一次。
+          以下檔案有頁面沒有文字層，是掃描檔，尚未檢查：{scannedOnly.map(scannedPagesLine).join("； ")}。建議先做文字辨識（OCR）再重新掃描一次。
+        </p>
+      )}
+      {withImagePages.length > 0 && (
+        <p className="warning">
+          以下檔案的頁面上還有圖片，圖片內文字{checkImages ? "已用 OCR 辨識（可能有誤差，請人工覆核）" : "尚未檢查"}：
+          {withImagePages.map(imagePagesLine).join("； ")}
         </p>
       )}
       <div className="redaction-list" style={{ maxHeight: 420 }}>

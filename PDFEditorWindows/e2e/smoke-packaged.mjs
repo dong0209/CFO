@@ -146,7 +146,7 @@ async function smokeTestDirectExe(exePath, samplePdf, work) {
     assert.ok(existsSync(written), `應成功寫出 xlsx：${written}`);
     console.log("  ✓ 已成功匯出 Excel（確認 exceljs 在打包後的主程序中可用）");
 
-    const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
+    const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning|Parameter not found/.test(e));
     assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
 
     // 4. 額外靜態驗證：win-unpacked 旁邊的 resources/app.asar 也直接檢查一次封裝內容。

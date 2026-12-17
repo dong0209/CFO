@@ -1,11 +1,12 @@
 import { indicesFromRanges } from "../engine/pageRanges";
+import { scanText } from "../engine/redaction";
 import { buildConfidenceGrid, buildCsv, buildGrid, classifyGrid, concatGrids, concatParallel, detectColumnBoundaries } from "../engine/tableExtract";
 import { diffDocumentChars, type DiffEntry } from "../engine/textDiff";
 import type { CompressLevel, DiffChar, DiffSpan, ImageFormat, MergeBookItem, MergeBookOptions, PageNumberOptions, Rect, RedactionMatch, RedactionRuleDef, SaveOptions, WatermarkOptions } from "../engine/types";
 import { alertDialog, confirmDialog, hasOpenModal, prompt } from "../components/Modal";
 import { api, type LoadedFile } from "../lib/api";
 import { engine } from "../lib/engine";
-import { type OcrLanguage, ocrPages } from "../lib/ocr";
+import { type OcrLanguage, ocrPages, recognizeRegion } from "../lib/ocr";
 import {
   type DocTab, type FitMode, type Layout, type Tool, TOOL_DEFAULT_COLORS,
   activeTab, getState, getTab, setState, toast, updateTab,
@@ -516,31 +517,75 @@ export interface BatchRedactionFileScan {
   matches: RedactionMatch[];
   /** 這個檔案裡沒有文字層、尚未檢查的頁面（掃描檔）。 */
   scannedPages: number[];
-  /** 需要密碼或無法開啟時的錯誤訊息；null 代表成功掃描。 */
+  /** 文件總頁數，供判斷是「全部頁面」還是「部分頁面」是掃描檔。 */
+  pageCount: number;
+  /** 有文字層、已掃描過，但頁面上還有圖片（圖片內文字沒有被檢查）的頁面。 */
+  imagePages: number[];
+  /** 需要密碼或無法開啟時，看得懂的中文錯誤訊息；null 代表成功掃描。 */
   error: string | null;
 }
 
-/** 批次塗黑的掃描階段：逐一開啟每個檔案，列出命中清單與尚未檢查（沒有文字層）的頁面，不做任何修改。 */
-export async function scanBatchRedactionFiles(files: string[], rules: RedactionRuleDef[]): Promise<BatchRedactionFileScan[]> {
+/** 看不懂的技術性錯誤（例如 mupdf 的英文訊息）轉成使用者看得懂的中文說明。 */
+function friendlyOpenError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/password/i.test(message)) return "需要密碼，已略過";
+  return `檔案損壞或無法開啟，已略過（${message}）`;
+}
+
+/**
+ * 批次塗黑的掃描階段：逐一開啟每個檔案，列出命中清單與尚未檢查（沒有文字層）的頁面，不做任何修改。
+ * 可透過 onProgress 回報進度，並可呼叫 cancelBatch() 中止（已完成的部分仍會回傳）。
+ */
+export async function scanBatchRedactionFiles(
+  files: string[],
+  rules: RedactionRuleDef[],
+  onProgress?: (done: number, total: number, current: string) => void,
+): Promise<BatchRedactionFileScan[]> {
   const results: BatchRedactionFileScan[] = [];
-  for (const path of files) {
+  for (const [index, path] of files.entries()) {
+    if (batchCancelRequested) break;
     const name = baseName(path);
+    onProgress?.(index, files.length, name);
     try {
       const file = await api().readFile(path);
       const opened = await engine.open(file.data);
       if (opened.needsPassword) {
-        results.push({ path, name, matches: [], scannedPages: [], error: "需要密碼，已略過" });
+        results.push({ path, name, matches: [], scannedPages: [], pageCount: 0, imagePages: [], error: "需要密碼，已略過" });
         await engine.close(opened.id).catch(() => {});
         continue;
       }
-      const { matches, scannedPages } = await engine.findRedactionMatches(opened.id, rules);
-      results.push({ path, name, matches, scannedPages, error: null });
+      const { matches, scannedPages, pageCount, imagePages } = await engine.findRedactionMatches(opened.id, rules);
+      results.push({ path, name, matches, scannedPages, pageCount, imagePages, error: null });
       await engine.close(opened.id).catch(() => {});
     } catch (error) {
-      results.push({ path, name, matches: [], scannedPages: [], error: error instanceof Error ? error.message : String(error) });
+      results.push({ path, name, matches: [], scannedPages: [], pageCount: 0, imagePages: [], error: friendlyOpenError(error) });
     }
   }
+  onProgress?.(files.length, files.length, "");
   return results;
+}
+
+/**
+ * 針對頁面上的圖片（不論大小）先用 OCR 辨識出文字，再依規則掃描；回傳的命中以圖片中該行文字的
+ * 外框為範圍（比整張圖片的外框更精準），套用時可直接黑掉那一行文字所在的位置。
+ */
+export async function scanImageTextForRedaction(engineId: number, pages: number[], rules: RedactionRuleDef[]): Promise<RedactionMatch[]> {
+  const matches: RedactionMatch[] = [];
+  for (const page of pages) {
+    const rects = await engine.imageRectsOnPage(engineId, page);
+    for (const rect of rects as Rect[]) {
+      const lines = await recognizeRegion(engineId, page, rect);
+      for (const line of lines) {
+        for (const m of scanText(line.text, rules)) {
+          matches.push({
+            id: `img-${page}-${rect.join(",")}-${m.start}`, ruleId: m.ruleId, ruleLabel: m.ruleLabel, source: "image",
+            page, text: m.text, context: `圖片 OCR 辨識：${line.text}`, rect: line.bbox, refId: null, bookmarkPath: null, metadataField: null,
+          });
+        }
+      }
+    }
+  }
+  return matches;
 }
 
 /**

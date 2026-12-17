@@ -808,6 +808,63 @@ try {
     assert.ok(!text.includes("04595257"), `統編應已永久移除：${text}`);
   }
 
+  step("批次處理：依規則批次塗黑＋勾選「也用 OCR 檢查圖片內文字」，找出並塗黑圖片裡的文字（第 12 點）");
+  const redactImageDir = join(work, "批次塗黑圖片");
+  mkdirSync(redactImageDir, { recursive: true });
+  {
+    const imgTextDoc = new mupdf.PDFDocument();
+    const imgFont = imgTextDoc.addSimpleFont(new mupdf.Font("Helvetica"));
+    imgTextDoc.insertPage(0, imgTextDoc.addPage([0, 0, 200, 100], 0, { Font: { F1: imgFont } }, "BT /F1 40 Tf 6 30 Td (99887766) Tj ET"));
+    const imgPixmap = imgTextDoc.loadPage(0).toPixmap(mupdf.Matrix.scale(3, 3), mupdf.ColorSpace.DeviceRGB, false);
+
+    const mixedDoc = new mupdf.PDFDocument();
+    const mixedFont = mixedDoc.addSimpleFont(new mupdf.Font("Helvetica"));
+    const image = mixedDoc.addImage(new mupdf.Image(imgPixmap));
+    mixedDoc.insertPage(
+      0,
+      mixedDoc.addPage([0, 0, 595, 842], 0, { Font: { F1: mixedFont }, XObject: { Im0: image } }, "BT /F1 14 Tf 72 700 Td (Confidential Document) Tj ET q 200 0 0 100 50 500 cm /Im0 Do Q"),
+    );
+    writeFileSync(join(redactImageDir, "含圖片.pdf"), mixedDoc.saveToBuffer("").asUint8Array());
+  }
+  await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, redactImageDir);
+  await menu("batch");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .field button").nth(0).click();
+  await page.waitForFunction(() => /找到 \d+ 個/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 10000 });
+  await page.locator(".dialog .field button").nth(1).click();
+  await page.locator(".dialog .radio", { hasText: "依規則批次塗黑" }).locator("input").check();
+  await page.locator(".dialog .field", { hasText: "關鍵字" }).locator("textarea").fill("99887766");
+  await page.locator(".dialog .check", { hasText: "也用文字辨識（OCR）檢查頁面上的圖片內文字" }).locator("input").check();
+  await page.locator(".dialog .primary", { hasText: "開始處理" }).click();
+  // 掃描階段會先跑文字掃描，再對有圖片的頁面做 OCR，兩段都用全域進度條顯示，給足時間等候辨識完成。
+  await page.locator(".dialog").filter({ hasText: "依規則批次塗黑" }).waitFor({ timeout: 120000 });
+  const imageReviewText = await page.locator(".dialog").textContent();
+  assert.ok(/99887766/.test(imageReviewText), `確認畫面應列出圖片 OCR 辨識出的命中：${imageReviewText}`);
+  assert.ok(/圖片（OCR 辨識）/.test(imageReviewText), `命中來源應標示為圖片 OCR 辨識：${imageReviewText}`);
+  await page.locator(".dialog .primary", { hasText: /套用選取的/ }).click();
+  await page.locator('.dialog:has-text("批次處理結果")').waitFor({ timeout: 30000 });
+  const imageResultText = await page.locator(".dialog").textContent();
+  assert.ok(/OCR 辨識/.test(imageResultText) && /人工覆核/.test(imageResultText), `結果應提醒 OCR 辨識可能有誤差，需人工覆核：${imageResultText}`);
+  await page.locator(".dialog .primary", { hasText: "確定" }).click();
+  await page.waitForTimeout(300);
+  {
+    const outDir = readdirSync(redactImageDir).map((n) => join(redactImageDir, n)).find((p) => statSync(p).isDirectory() && p.includes("批次塗黑"));
+    assert.ok(outDir, "應建立批次輸出子資料夾");
+    const doc = mupdf.Document.openDocument(readFileSync(join(outDir, "含圖片.pdf")), "application/pdf");
+    const outPage = doc.loadPage(0);
+    const text = outPage.toStructuredText("").asText();
+    assert.ok(text.includes("Confidential Document"), `圖片以外的文字應保留：${text}`);
+    const outPixmap = outPage.toPixmap(mupdf.Matrix.identity, mupdf.ColorSpace.DeviceGray, false, true);
+    try {
+      const px = outPixmap.getPixels();
+      const stride = outPixmap.getStride();
+      const gray = px[292 * stride + 150];
+      assert.ok(gray < 50, `圖片裡命中的文字範圍應已被塗黑，實際灰階值：${gray}`);
+    } finally {
+      outPixmap.destroy();
+    }
+  }
+
   step("批次處理：表格擷取成 Excel");
   const tableBatchDir = join(work, "批次表格");
   mkdirSync(tableBatchDir, { recursive: true });
@@ -1177,7 +1234,8 @@ try {
     assert.ok(acroForm.get("Fields").length > 0, "AcroForm/Fields 應包含已建立的欄位");
   }
 
-  const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
+  // Tesseract 的 LSTM-only 模式會對沒用到的傳統 OCR 引擎參數印出無害的 "Parameter not found" 警告，與辨識結果無關。
+  const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning|Parameter not found/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 第二部分端對端測試全部通過");
 } catch (error) {

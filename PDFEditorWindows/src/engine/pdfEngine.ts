@@ -2066,6 +2066,7 @@ export class PdfEngine {
     const pageCount = doc.countPages();
     const matches: RedactionMatch[] = [];
     const scannedPages: number[] = [];
+    const imagePages: number[] = [];
     for (let i = 0; i < pageCount; i++) {
       // 表單欄位值不在頁面內容串流中，即使頁面本身沒有文字層（例如空白表單）也要照常檢查
       for (const w of this.widgets(id, i)) {
@@ -2081,6 +2082,9 @@ export class PdfEngine {
         continue;
       }
       matches.push(...this.scanPageForRedaction(id, i, rules));
+      // 這一頁有文字層（已掃描過），但頁面上還有圖片：圖片裡的文字（不論圖片大小）完全沒有被檢查到，
+      // 曾實測到同頁有文字層、另有一張含身分證字號的圖片，完全沒有警告、圖片原樣留在輸出檔的外洩風險。
+      if (scanPage(this.load(doc, i), true).images.length > 0) imagePages.push(i);
     }
     for (const a of this.allAnnotations(id)) {
       for (const m of scanText(a.contents, rules)) {
@@ -2112,7 +2116,23 @@ export class PdfEngine {
         });
       }
     }
-    return { matches, scannedPages };
+    return { matches, scannedPages, pageCount, imagePages };
+  }
+
+  /**
+   * 計算頁面上每張圖片在頁面座標中的外框（不論圖片大小），供「先辨識圖片再比對」等功能使用。
+   * `fillImage` 裝置回呼給的 ctm 已經是頁面座標（原點左上、y 向下），不需要再另外套用 page.getTransform()
+   * （實測套用兩次等於沒套用，y 會跑回 PDF 原生座標）。
+   */
+  imageRectsOnPage(id: number, pageIndex: number): Rect[] {
+    const page = this.page(id, pageIndex);
+    const { images } = scanPage(page, true);
+    return images.map(({ ctm }) => {
+      const corners: Point[] = [[0, 0], [1, 0], [0, 1], [1, 1]].map((p) => transformPoint(p as Point, ctm));
+      const xs = corners.map((p) => p[0]);
+      const ys = corners.map((p) => p[1]);
+      return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as Rect;
+    });
   }
 
   /** 在一頁的文字層中依規則找出命中位置；以文字區塊為單位串接字元，讓換行後直接相連的字串也能比對到。 */
@@ -2164,7 +2184,7 @@ export class PdfEngine {
       let applied = 0;
       const textByPage = new Map<number, Rect[]>();
       for (const m of matches) {
-        if (m.source === "text" && m.page !== null && m.rect) {
+        if ((m.source === "text" || m.source === "image") && m.page !== null && m.rect) {
           const list = textByPage.get(m.page) ?? [];
           list.push(m.rect);
           textByPage.set(m.page, list);

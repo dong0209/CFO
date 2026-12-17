@@ -438,7 +438,8 @@ try {
   assert.ok((await page.locator(".recent-item").count()) >= 2, "最近開啟應列出檔案");
   await shot("09-歡迎畫面");
 
-  const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
+  // Tesseract 的 LSTM-only 模式會對沒用到的傳統 OCR 引擎參數印出無害的 "Parameter not found" 警告，與辨識結果無關。
+  const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning|Parameter not found/.test(e));
   assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
   console.log("✓ 端對端測試全部通過");
 } catch (error) {

@@ -15,6 +15,7 @@ const SOURCE_LABELS: Record<RedactionMatch["source"], string> = {
   widget: "表單欄位",
   bookmark: "書籤",
   metadata: "文件內容",
+  image: "圖片（OCR 辨識）",
 };
 
 /** 依規則批次塗黑：先掃描出所有命中位置，逐筆確認後才套用（頁面文字為永久移除，其餘來源直接清除）。 */

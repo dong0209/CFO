@@ -214,7 +214,7 @@ export interface RedactionRuleDef {
   pattern?: string;
 }
 
-export type RedactionMatchSource = "text" | "annotation" | "widget" | "bookmark" | "metadata";
+export type RedactionMatchSource = "text" | "annotation" | "widget" | "bookmark" | "metadata" | "image";
 
 export interface RedactionMatch {
   id: string;
@@ -240,6 +240,10 @@ export interface RedactionScanResult {
   matches: RedactionMatch[];
   /** 沒有文字層（可能是掃描頁，尚未檢查）的頁面 */
   scannedPages: number[];
+  /** 頁面文件總頁數，供畫面判斷「全部頁面都是掃描檔」或只是部分頁面 */
+  pageCount: number;
+  /** 有文字層、已掃描過，但頁面上還有圖片（圖片內的文字沒有被檢查）的頁面 */
+  imagePages: number[];
 }
 
 /** 從頁面擷取出的圖片 */

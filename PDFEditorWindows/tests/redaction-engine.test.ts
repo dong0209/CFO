@@ -59,6 +59,50 @@ describe("依規則批次塗黑：尋找命中", () => {
     expect(matches.filter((m) => m.source === "text" && m.page === 0)).toHaveLength(0);
   });
 
+  it("回報文件總頁數，供畫面判斷是全部頁面還是只有部分頁面是掃描檔（第 10 點）", () => {
+    const { id } = engine.open(bodyTextPdf(["一般文字頁"]));
+    const { pageCount } = engine.findRedactionMatches(id, [bizRule]);
+    expect(pageCount).toBe(1);
+  });
+
+  it("有文字層、已掃描過的頁面上如果還有圖片，要列在 imagePages 中（第 12 點：圖片內文字完全沒被檢查的外洩風險）", () => {
+    // 實測情境：同一頁有文字層（含統編可被找到），另外還貼了一張圖片——圖片裡可能也藏著身分證字號等資料，
+    // 但塗黑／搜尋／比對目前都只看文字層，圖片完全沒有被檢查，也沒有任何警告。
+    const doc = new mupdf.PDFDocument();
+    const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+    const pixmap = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [0, 0, 10, 10], false);
+    pixmap.clear(128);
+    const image = doc.addImage(new mupdf.Image(pixmap));
+    doc.insertPage(0, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font }, XObject: { Im0: image } }, "BT /F1 14 Tf 72 700 Td (統編 04595257 請確認) Tj ET q 80 0 0 40 72 500 cm /Im0 Do Q"));
+    const { id } = engine.open(doc.saveToBuffer("").asUint8Array().slice());
+    const { imagePages, scannedPages } = engine.findRedactionMatches(id, [bizRule]);
+    expect(imagePages).toEqual([0]);
+    expect(scannedPages).toEqual([]);
+  });
+
+  it("有文字層但沒有圖片的頁面不會被列進 imagePages", () => {
+    const { id } = engine.open(bodyTextPdf(["一般文字頁，沒有圖片"]));
+    const { imagePages } = engine.findRedactionMatches(id, [bizRule]);
+    expect(imagePages).toEqual([]);
+  });
+
+  it("imageRectsOnPage 回傳的外框對應到圖片在頁面座標上實際的位置", () => {
+    const doc = new mupdf.PDFDocument();
+    const pixmap = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [0, 0, 10, 10], false);
+    pixmap.clear(128);
+    const image = doc.addImage(new mupdf.Image(pixmap));
+    // 內容座標 (50,200)-(150,250)（原點左下），頁高 842，換算成本程式的頁面座標（原點左上、y 向下）應為 (50,592)-(150,642)
+    doc.insertPage(0, doc.addPage([0, 0, 595, 842], 0, { XObject: { Im0: image } }, "q 100 0 0 50 50 200 cm /Im0 Do Q"));
+    const { id } = engine.open(doc.saveToBuffer("").asUint8Array().slice());
+    const rects = engine.imageRectsOnPage(id, 0);
+    expect(rects).toHaveLength(1);
+    const [x0, y0, x1, y1] = rects[0];
+    expect(x0).toBeCloseTo(50, 0);
+    expect(x1).toBeCloseTo(150, 0);
+    expect(y0).toBeCloseTo(592, 0);
+    expect(y1).toBeCloseTo(642, 0);
+  });
+
   it("找到表單欄位值中的命中", () => {
     const { id } = engine.open(formPdf());
     const widget = engine.widgets(id, 0)[0];
@@ -108,6 +152,31 @@ describe("依規則批次塗黑：套用", () => {
     expect(engine.pageText(id, 0)).not.toContain("04595257");
     const saved = engine.open(engine.save(id)).id;
     expect(engine.pageText(saved, 0)).not.toContain("04595257");
+  });
+
+  it("「image」來源（圖片 OCR 辨識出的命中）套用後會把圖片對應位置也真的塗黑（第 12 點）", () => {
+    const doc = new mupdf.PDFDocument();
+    const pixmap = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [0, 0, 10, 10], false);
+    pixmap.clear(200); // 淺色底，塗黑後應變暗
+    const image = doc.addImage(new mupdf.Image(pixmap));
+    doc.insertPage(0, doc.addPage([0, 0, 595, 842], 0, { XObject: { Im0: image } }, "q 100 0 0 50 72 700 cm /Im0 Do Q"));
+    const { id } = engine.open(doc.saveToBuffer("").asUint8Array().slice());
+    const rect = engine.imageRectsOnPage(id, 0)[0];
+    engine.applyRedactionMatches(id, [
+      { id: "img-1", ruleId: "id", ruleLabel: "身分證字號", source: "image", page: 0, text: "A123456789", context: "圖片 OCR", rect, refId: null, bookmarkPath: null, metadataField: null },
+    ]);
+    const saved = engine.save(id);
+    const reopened = mupdf.Document.openDocument(saved, "application/pdf").asPDF()!;
+    const resultPixmap = (reopened.loadPage(0) as mupdf.PDFPage).toPixmap(mupdf.Matrix.identity, mupdf.ColorSpace.DeviceGray, false, true);
+    try {
+      const px = resultPixmap.getPixels();
+      const stride = resultPixmap.getStride();
+      const cx = Math.round((rect[0] + rect[2]) / 2);
+      const cy = Math.round((rect[1] + rect[3]) / 2);
+      expect(px[cy * stride + cx]).toBeLessThan(50);
+    } finally {
+      resultPixmap.destroy();
+    }
   });
 
   it("可以只套用使用者勾選的部分命中（逐筆可取消）", () => {

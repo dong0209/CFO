@@ -56,6 +56,7 @@ export function BatchDialog({ done }: { done: Done }) {
   const [presets, setPresets] = useState<Set<RedactionPresetId>>(new Set());
   const [keywords, setKeywords] = useState("");
   const [customPattern, setCustomPattern] = useState("");
+  const [checkImages, setCheckImages] = useState(false);
   const [mergeName, setMergeName] = useState("合併文件");
   const [bookCover, setBookCover] = useState(false);
   const [bookDividers, setBookDividers] = useState(true);
@@ -139,7 +140,7 @@ export function BatchDialog({ done }: { done: Done }) {
       onConfirm={() => {
         done();
         const built = build();
-        if (built.kind === "redact") runBatchRedact(files, outputRoot!, built.rules);
+        if (built.kind === "redact") runBatchRedact(files, outputRoot!, built.rules, checkImages);
         else runBatch(files, outputRoot!, built);
       }}
       width={560}
@@ -278,7 +279,11 @@ export function BatchDialog({ done }: { done: Done }) {
             <span>自訂正規表達式</span>
             <input value={customPattern} onChange={(e) => setCustomPattern(e.target.value)} />
           </label>
-          <p className="hint">套用前會先掃描所有檔案，列出每一筆命中的檔名、頁碼與前後文供你逐筆勾選取消；沒有文字層的頁面（掃描檔）會列為尚未檢查並提示先做 OCR。確認後才會永久移除，套用後會對輸出檔重新搜尋一次並回報是否仍有殘留。</p>
+          <label className="check">
+            <input type="checkbox" checked={checkImages} onChange={(e) => setCheckImages(e.target.checked)} />
+            <span>也用文字辨識（OCR）檢查頁面上的圖片內文字（不論圖片大小）；圖片本身不會因為頁面有文字層就被視為已檢查過</span>
+          </label>
+          <p className="hint">套用前會先掃描所有檔案，列出每一筆命中的檔名、頁碼與前後文供你逐筆勾選取消；沒有文字層的頁面（掃描檔）會列為尚未檢查並提示先做 OCR，頁面上若還有圖片也會列出提示。確認後才會永久移除，套用後會對輸出檔重新搜尋一次並回報是否仍有殘留。</p>
         </>
       )}
       {op === "table-extract" && <p className="hint">每個檔案會輸出整份文件的表格內容，合併多頁時自動移除重複出現的標題列；沒有文字層的頁面（掃描檔）內容會是空的，建議先用「文字辨識（OCR）」批次處理過一次。</p>}
