@@ -64,6 +64,26 @@ function findAsar(root) {
   return null;
 }
 
+/** 在指定的根目錄底下遞迴找出第一個符合副檔名的檔案。 */
+function findByExtension(root, ext) {
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isFile() && entry.name.toLowerCase().endsWith(ext)) return full;
+      if (entry.isDirectory()) stack.push(full);
+    }
+  }
+  return null;
+}
+
 /** 找得到就回傳可用的 7-Zip 執行檔路徑；GitHub 的 windows-latest 映像已預先安裝好。 */
 function findSevenZip() {
   const candidates = ["7z", "C:\\Program Files\\7-Zip\\7z.exe", "C:\\Program Files (x86)\\7-Zip\\7z.exe"];
@@ -173,17 +193,36 @@ async function smokeTestPortableExe(exePath, samplePdf, work) {
 
     // 免安裝版實際解壓縮到哪個資料夾並不固定（PORTABLE_EXECUTABLE_DIR 不保證生效），
     // 改用 7-Zip 直接讀取這個 NSIS 自解壓縮 exe 本身的封裝內容（不需要真的執行、也不受
-    // 執行階段解壓縮位置影響），找出裡面的 app.asar 再做同樣的靜態檢查。
+    // 執行階段解壓縮位置影響）。NSIS 外殼本身只放了安裝器邏輯，真正的 App 內容是打包成
+    // 另一個巢狀的 .7z（例如 $PLUGINSDIR\app-64.7z），要先把這個巢狀檔案解出來，
+    // 再從裡面找出 app.asar 做同樣的靜態檢查。
     const sevenZip = findSevenZip();
     if (!sevenZip) {
       console.warn("  ! 找不到 7-Zip，略過免安裝版封裝內容的靜態檢查（啟動存活檢查已通過）");
     } else {
-      const entries = listArchive(sevenZip, exePath);
-      const asarEntry = entries.find((p) => /(^|[/\\])app\.asar$/.test(p));
-      assert.ok(asarEntry, `在免安裝版封裝內容中找不到 app.asar：\n${entries.join("\n")}`);
-      const outDir = join(work, "extracted-static");
-      extractOne(sevenZip, exePath, asarEntry, outDir);
-      const extractedAsar = findAsar(outDir);
+      const outerEntries = listArchive(sevenZip, exePath);
+      let asarEntry = outerEntries.find((p) => /(^|[/\\])app\.asar$/.test(p));
+      let searchDir = work;
+      let archiveForAsar = exePath;
+
+      if (!asarEntry) {
+        const nestedEntry = outerEntries.find((p) => /\.7z$/i.test(p));
+        assert.ok(nestedEntry, `在免安裝版封裝內容中找不到 app.asar，也找不到巢狀的 .7z：\n${outerEntries.join("\n")}`);
+        const nestedOutDir = join(work, "nested");
+        extractOne(sevenZip, exePath, nestedEntry, nestedOutDir);
+        const nestedArchive = findByExtension(nestedOutDir, ".7z");
+        assert.ok(nestedArchive, `應能從封裝內容解出巢狀的 .7z（${nestedEntry}）`);
+        const innerEntries = listArchive(sevenZip, nestedArchive);
+        asarEntry = innerEntries.find((p) => /(^|[/\\])app\.asar$/.test(p));
+        assert.ok(asarEntry, `巢狀封裝（${nestedArchive}）內也找不到 app.asar：\n${innerEntries.join("\n")}`);
+        archiveForAsar = nestedArchive;
+        searchDir = join(work, "nested-extracted");
+      } else {
+        searchDir = join(work, "extracted-static");
+      }
+
+      extractOne(sevenZip, archiveForAsar, asarEntry, searchDir);
+      const extractedAsar = findAsar(searchDir);
       assert.ok(extractedAsar, `應能從封裝內容解出 app.asar（${asarEntry}）`);
       assertExceljsPackaged(extractedAsar);
       console.log(`  ✓ 免安裝版封裝內容（${asarEntry}）內確認有 node_modules/exceljs`);
