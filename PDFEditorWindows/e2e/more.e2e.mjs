@@ -976,6 +976,59 @@ try {
   await page.locator(".dialog button", { hasText: "取消" }).click();
   await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
+  step("資料夾全文搜尋：掃描頁提示、之後補勾 OCR 只重新處理掃描頁、檔案變成有密碼時清掉舊索引內容");
+  const searchOcrRoot = join(work, "全文搜尋含掃描");
+  mkdirSync(searchOcrRoot, { recursive: true });
+  const ocrDocPath = join(searchOcrRoot, "含掃描頁.pdf");
+  {
+    const textDoc = new mupdf.PDFDocument();
+    const font1 = textDoc.addSimpleFont(new mupdf.Font("Helvetica"));
+    textDoc.insertPage(-1, textDoc.addPage([0, 0, 595, 842], 0, { Font: { F1: font1 } }, "BT /F1 14 Tf 72 700 Td (Normal text page) Tj ET"));
+    const scanSource = new mupdf.PDFDocument();
+    const scanFont = scanSource.addSimpleFont(new mupdf.Font("Helvetica"));
+    scanSource.insertPage(0, scanSource.addPage([0, 0, 595, 842], 0, { Font: { F1: scanFont } }, "BT /F1 28 Tf 72 700 Td (Scanned Keyword) Tj ET"));
+    const pixmap = scanSource.loadPage(0).toPixmap(mupdf.Matrix.scale(2, 2), mupdf.ColorSpace.DeviceRGB, false);
+    const image = textDoc.addImage(new mupdf.Image(pixmap));
+    textDoc.insertPage(-1, textDoc.addPage([0, 0, 595, 842], 0, { XObject: { Im0: image } }, "q 595 0 0 842 0 0 cm /Im0 Do Q"));
+    writeFileSync(ocrDocPath, textDoc.saveToBuffer("").asUint8Array());
+  }
+  await menu("folder-search");
+  await page.locator(".dialog").waitFor();
+  await mockOpen([searchOcrRoot]);
+  await page.locator(".dialog .field button", { hasText: "選擇資料夾…" }).click();
+  await page.locator(".dialog button", { hasText: "建立索引" }).waitFor({ timeout: 5000 });
+  await page.locator(".dialog button", { hasText: "建立索引" }).click();
+  await page.waitForFunction(() => /已索引 1 個檔案/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 30000 });
+  await page.locator(".folder-search-scanned-warning").waitFor({ timeout: 5000 });
+  let scannedWarningText = await page.locator(".folder-search-scanned-warning").textContent();
+  assert.ok(/1 個檔案.*1 頁|1 頁.*1 個檔案/.test(scannedWarningText), `應提示有 1 個檔案 1 頁是掃描檔：${scannedWarningText}`);
+
+  await page.locator(".dialog input[placeholder*='關鍵字']").fill("Scanned Keyword");
+  await page.waitForFunction(() => /找到 0 筆/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+
+  // 補勾 OCR 後按「更新索引」：檔案本身沒變，只應針對掃描頁補做 OCR，不整份重新讀取。
+  await page.locator(".dialog label.check", { hasText: "先做文字辨識" }).locator("input").check();
+  await page.locator(".dialog select").selectOption("eng");
+  await page.locator(".dialog button", { hasText: "更新索引" }).click();
+  await page.waitForFunction(() => /找到 1 筆/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 60000 });
+  assert.equal(await page.locator(".folder-search-scanned-warning").count(), 0, "補做 OCR 後不應再提示有掃描頁尚未納入搜尋");
+
+  // 檔案內容改成需要密碼：下次更新索引時應該把舊的（含 OCR 後文字的）索引內容清掉，不能搜到過期內容。
+  {
+    const locked = new mupdf.PDFDocument();
+    const font2 = locked.addSimpleFont(new mupdf.Font("Helvetica"));
+    locked.insertPage(-1, locked.addPage([0, 0, 595, 842], 0, { Font: { F1: font2 } }, "BT /F1 14 Tf 72 700 Td (Now locked) Tj ET"));
+    writeFileSync(ocrDocPath, locked.saveToBuffer("encrypt=aes-256,user-password=secret,owner-password=secret").asUint8Array());
+  }
+  await page.locator(".dialog button", { hasText: "更新索引" }).click();
+  await page.waitForFunction(() => /已索引 0 個檔案/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 30000 });
+  const skippedText = await page.locator(".dialog").textContent();
+  assert.ok(skippedText.includes("含掃描頁.pdf"), `應列出受密碼保護而略過的檔案：${skippedText}`);
+  await page.waitForFunction(() => /找到 0 筆/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+
+  await page.locator(".dialog .dialog-buttons button", { hasText: /^取消$/ }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
   step("建立表單欄位：新增文字／核取方塊／下拉選單／選項按鈕群組，搬移與刪除，存檔後其他 PDF 讀取器仍可辨識");
   const formBase = join(work, "表單底稿.pdf");
   {

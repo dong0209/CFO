@@ -95,12 +95,14 @@ const crypto = require("node:crypto");
 async function listPdfsRecursive(root) {
   const files = [];
   const errors = [];
+  const errorDirs = [];
   async function walk(dir) {
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch (error) {
       errors.push(`${dir}：${error?.message ?? "無法讀取"}`);
+      errorDirs.push(dir);
       return;
     }
     for (const entry of entries) {
@@ -118,7 +120,7 @@ async function listPdfsRecursive(root) {
     }
   }
   await walk(root);
-  return { files, errors };
+  return { files, errors, errorDirs };
 }
 
 function indexFilePath(root) {

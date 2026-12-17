@@ -35,7 +35,7 @@ export interface DesktopApi {
   /** 列出資料夾中（僅該層）的 PDF 檔案完整路徑 */
   listPdfs(folder: string): Promise<string[]>;
   /** 遞迴列出資料夾（含子資料夾）中所有 PDF 及其修改時間／大小；某個子資料夾讀取失敗（例如網路磁碟機中斷）時會略過並列在 errors 中，不中斷整體掃描 */
-  listPdfsRecursive(folder: string): Promise<{ files: Array<{ path: string; mtimeMs: number; size: number }>; errors: string[] }>;
+  listPdfsRecursive(folder: string): Promise<{ files: Array<{ path: string; mtimeMs: number; size: number }>; errors: string[]; errorDirs: string[] }>;
   /** 資料夾全文搜尋索引：存放於使用者資料夾，不會修改來源 PDF */
   searchIndex: {
     get(root: string): Promise<FolderIndex | null>;
