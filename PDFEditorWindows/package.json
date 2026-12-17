@@ -20,6 +20,7 @@
     "exceljs": "^4.4.0"
   },
   "devDependencies": {
+    "@electron/asar": "^4.3.4",
     "@tesseract.js-data/chi_sim": "^1.0.0",
     "@tesseract.js-data/chi_tra": "^1.0.0",
     "@tesseract.js-data/eng": "^1.0.0",

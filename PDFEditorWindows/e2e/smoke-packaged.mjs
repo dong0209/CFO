@@ -1,11 +1,23 @@
 // 打包後的實際執行檔健檢：驗證安裝後／免安裝版的 exe 真的能啟動、開啟 PDF、匯出 Excel。
 // 目的是抓出「開發環境能跑，但打包後缺套件（例如 exceljs 放在 devDependencies）導致一啟動就當掉」這類問題，
 // 不能只靠 `npm run build` 或開發模式的 e2e 測試，因為那些都還是在完整的 node_modules 底下執行。
+//
+// win-unpacked 的 PDFEditor.exe 就是真正的 Electron 執行檔，可以用 playwright-core 的
+// _electron.launch 直接連上去做完整的畫面自動化（開啟 PDF、呼叫匯出 Excel 的 IPC）。
+// 免安裝版（portable）是 NSIS 自解壓縮的包裝外殼：執行時會先解壓縮到暫存資料夾、
+// 再另外啟動裡面真正的 Electron 執行檔；Playwright 的除錯連線協定是設計給「直接啟動的
+// Electron 程序」，接到這種外殼程序上連不上（會卡到逾時），所以改用：(1) 實際執行這個
+// exe、確認過程中沒有當掉或噴出「Cannot find module」這類錯誤，(2) 直接讀取解壓縮出來的
+// app.asar 封裝內容，確認 node_modules/exceljs 真的有打包進去——這就是本次要修的 bug 的
+// 根本原因，直接檢查封裝內容比硬要用畫面自動化更可靠。
+//
 // 用法：node e2e/smoke-packaged.mjs <exe路徑1> [<exe路徑2> ...]
+import { listPackage } from "@electron/asar";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import * as mupdf from "mupdf";
 import { _electron as electron } from "playwright-core";
 
@@ -22,14 +34,37 @@ function makeSamplePdf(path) {
   writeFileSync(path, doc.saveToBuffer("").asUint8Array());
 }
 
-async function smokeTestOne(exePath) {
-  console.log(`▸ 健檢：${exePath}`);
-  if (!existsSync(exePath)) throw new Error(`找不到執行檔：${exePath}`);
+/** 檢查一個 app.asar 封裝內確實包含 node_modules/exceljs，直接針對這次修正的根本原因做靜態驗證。 */
+function assertExceljsPackaged(asarPath) {
+  const files = listPackage(asarPath);
+  assert.ok(
+    files.some((f) => f.replace(/\\/g, "/").includes("node_modules/exceljs/package.json")),
+    `app.asar（${asarPath}）應包含 node_modules/exceljs，否則打包後主程序會因 require("exceljs") 失敗而當掉`,
+  );
+}
 
-  const work = mkdtempSync(join(tmpdir(), "pdfeditor-smoke-"));
-  const samplePdf = join(work, "smoke.pdf");
-  makeSamplePdf(samplePdf);
+/** 在指定的根目錄底下遞迴找出第一個 app.asar。 */
+function findAsar(root) {
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isFile() && entry.name === "app.asar") return full;
+      if (entry.isDirectory()) stack.push(full);
+    }
+  }
+  return null;
+}
 
+/** win-unpacked 的 PDFEditor.exe：用 playwright-core 直接連上去做完整的畫面自動化。 */
+async function smokeTestDirectExe(exePath, samplePdf, work) {
   const app = await electron.launch({
     executablePath: exePath,
     args: [samplePdf],
@@ -51,7 +86,6 @@ async function smokeTestOne(exePath) {
 
     // 3. 能匯出 Excel：直接呼叫打包後主程序的 IPC（table:write-xlsx），
     //    這一步會真正載入 exceljs——如果套件沒有被打包進去，這裡會丟出 "Cannot find module 'exceljs'"。
-    const xlsxPath = join(work, "smoke.xlsx");
     const rows = [
       [{ kind: "text", text: "姓名" }, { kind: "text", text: "金額" }],
       [{ kind: "text", text: "測試" }, { kind: "number", value: 100, format: "plain" }],
@@ -61,14 +95,81 @@ async function smokeTestOne(exePath) {
       { folder: work, name: "smoke.xlsx", rows },
     );
     assert.ok(existsSync(written), `應成功寫出 xlsx：${written}`);
-    assert.ok(existsSync(xlsxPath) || existsSync(written), "xlsx 檔案應存在");
     console.log("  ✓ 已成功匯出 Excel（確認 exceljs 在打包後的主程序中可用）");
 
     const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning/.test(e));
     assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
+
+    // 4. 額外靜態驗證：win-unpacked 旁邊的 resources/app.asar 也直接檢查一次封裝內容。
+    const asarPath = findAsar(dirname(exePath));
+    if (asarPath) {
+      assertExceljsPackaged(asarPath);
+      console.log(`  ✓ app.asar（${asarPath}）內確認有 node_modules/exceljs`);
+    }
   } finally {
     await app.close().catch(() => {});
   }
+}
+
+/** 免安裝版（portable）：實際執行這個 exe（確認沒有當掉／噴錯），再靜態檢查解壓縮出來的 app.asar。 */
+async function smokeTestPortableExe(exePath, samplePdf, work) {
+  const extractDir = join(work, "extracted");
+  const child = spawn(exePath, [samplePdf], {
+    env: { ...process.env, PORTABLE_EXECUTABLE_DIR: extractDir, PDFEDITOR_USER_DATA: join(work, "userdata") },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout?.on("data", (d) => (output += d.toString()));
+  child.stderr?.on("data", (d) => (output += d.toString()));
+  let exited = false;
+  let exitInfo = null;
+  child.on("exit", (code, signal) => {
+    exited = true;
+    exitInfo = { code, signal };
+  });
+
+  // 給解壓縮＋啟動足夠的時間；這段期間若程序提早當掉會被下面的檢查抓到。
+  const waitMs = 25000;
+  const start = Date.now();
+  while (Date.now() - start < waitMs && !exited) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+
+  try {
+    if (exited) {
+      throw new Error(`執行檔在啟動階段就結束了（exit code ${exitInfo.code}，signal ${exitInfo.signal}）：\n${output}`);
+    }
+    assert.ok(!/Cannot find module/i.test(output), `輸出中出現缺少模組的錯誤：\n${output}`);
+    console.log("  ✓ 免安裝版啟動後持續執行中，沒有當掉或缺模組的錯誤");
+
+    const asarPath = findAsar(extractDir);
+    assert.ok(asarPath, `應該能在解壓縮目錄（${extractDir}）中找到 app.asar`);
+    assertExceljsPackaged(asarPath);
+    console.log(`  ✓ 解壓縮後的 app.asar（${asarPath}）內確認有 node_modules/exceljs`);
+  } finally {
+    if (!exited) {
+      // Windows 下 portable 外殼會再啟動一個子程序，直接殺掉外殼程序本身不夠，需要連同整個程序樹一起結束。
+      if (process.platform === "win32") {
+        spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"]);
+      } else {
+        child.kill();
+      }
+    }
+  }
+}
+
+async function smokeTestOne(exePath) {
+  console.log(`▸ 健檢：${exePath}`);
+  if (!existsSync(exePath)) throw new Error(`找不到執行檔：${exePath}`);
+  if (statSync(exePath).size === 0) throw new Error(`執行檔大小為 0：${exePath}`);
+
+  const work = mkdtempSync(join(tmpdir(), "pdfeditor-smoke-"));
+  const samplePdf = join(work, "smoke.pdf");
+  makeSamplePdf(samplePdf);
+
+  const isPortable = /portable/i.test(exePath);
+  if (isPortable) await smokeTestPortableExe(exePath, samplePdf, work);
+  else await smokeTestDirectExe(exePath, samplePdf, work);
 }
 
 try {
