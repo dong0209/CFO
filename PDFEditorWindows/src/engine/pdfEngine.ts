@@ -428,6 +428,7 @@ export class PdfEngine {
     leftName: string,
     rightName: string,
     entries: Array<{ kind: DiffSpanKind; leftPage: number | null; rightPage: number | null; leftText: string; rightText: string }>,
+    unscanned: { leftPages: number[]; rightPages: number[] } = { leftPages: [], rightPages: [] },
   ): Uint8Array {
     const target = new mupdf.PDFDocument();
     const [pageW, pageH] = A4;
@@ -458,6 +459,13 @@ export class PdfEngine {
     write(`舊版：${leftName}`, 11);
     write(`新版：${rightName}`, 11);
     write(`共 ${entries.length} 筆差異`, 11);
+    if (unscanned.leftPages.length || unscanned.rightPages.length) {
+      const note = `未比對的頁面（沒有文字層，掃描檔）：${unscanned.leftPages.length ? `舊版第 ${unscanned.leftPages.map((p) => p + 1).join("、")} 頁` : ""}${unscanned.leftPages.length && unscanned.rightPages.length ? "；" : ""}${unscanned.rightPages.length ? `新版第 ${unscanned.rightPages.map((p) => p + 1).join("、")} 頁` : ""}`;
+      ensureSpace(this.wrapText(note, 10, maxWidth).length);
+      this.wrapText(note, 10, maxWidth).forEach((line) => write(line, 10, [0.6, 0.45, 0]));
+    }
+    ensureSpace(2);
+    this.wrapText("附註：圖片與印章等非文字內容不在比對範圍內；頁面文字如來自文字辨識（OCR），辨識結果可能有誤差，請人工覆核。", 10, maxWidth).forEach((line) => write(line, 10, [0.4, 0.4, 0.4]));
     y += 10;
 
     const kindLabel = (k: DiffSpanKind) => (k === "insert" ? "新增" : k === "delete" ? "刪除" : "變更");

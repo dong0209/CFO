@@ -926,6 +926,43 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForSelector(".compare", { state: "detached", timeout: 5000 });
 
+  step("兩版文件差異比對：已比對的頁面沒有差異時，不可直接說「完全相同」，要註明還有幾頁未比對（第 7 點）");
+  const diffPartialOld = join(work, "舊版部分掃描.pdf");
+  const diffPartialNew = join(work, "新版部分掃描.pdf");
+  {
+    const makeTwoPage = (path, withScannedSecondPage) => {
+      const doc = new mupdf.PDFDocument();
+      const font = doc.addSimpleFont(new mupdf.Font("Helvetica"));
+      doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { Font: { F1: font } }, "BT /F1 14 Tf 72 700 Td (Identical content on both versions) Tj ET"));
+      if (withScannedSecondPage) {
+        const scanSource = new mupdf.PDFDocument();
+        const scanFont = scanSource.addSimpleFont(new mupdf.Font("Helvetica"));
+        scanSource.insertPage(0, scanSource.addPage([0, 0, 595, 842], 0, { Font: { F1: scanFont } }, "BT /F1 24 Tf 72 700 Td (Appendix Scan) Tj ET"));
+        const pixmap = scanSource.loadPage(0).toPixmap(mupdf.Matrix.scale(2, 2), mupdf.ColorSpace.DeviceRGB, false);
+        const image = doc.addImage(new mupdf.Image(pixmap));
+        doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, { XObject: { Im0: image } }, "q 595 0 0 842 0 0 cm /Im0 Do Q"));
+      }
+      writeFileSync(path, doc.saveToBuffer("").asUint8Array());
+    };
+    makeTwoPage(diffPartialOld, false);
+    makeTwoPage(diffPartialNew, true);
+  }
+  await openFiles([diffPartialOld, diffPartialNew]);
+  await waitTabName("新版部分掃描.pdf");
+  await menu("compare");
+  await page.locator(".compare").waitFor({ timeout: 10000 });
+  await page.locator(".compare-top select").nth(0).selectOption({ label: "舊版部分掃描.pdf" });
+  await page.locator(".compare-top select").nth(1).selectOption({ label: "新版部分掃描.pdf" });
+  await page.locator(".compare-top .compare-sync", { hasText: "比對差異" }).locator("input").check();
+  await page.locator(".compare-top button", { hasText: "開始比對" }).click();
+  await page.locator(".compare-diff-empty").waitFor({ timeout: 15000 });
+  const emptyText = await page.locator(".compare-diff-empty").textContent();
+  assert.ok(/已比對的頁面沒有差異/.test(emptyText), `已比對頁面相同時不應只說「完全相同」：${emptyText}`);
+  assert.ok(/新版 1 頁/.test(emptyText) || /新版\s*1\s*頁/.test(emptyText), `應註明還有幾頁是掃描檔未比對：${emptyText}`);
+  assert.ok(!/^兩份文件的文字內容完全相同/.test(emptyText), `有未比對的頁面時不應說成完全相同：${emptyText}`);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".compare", { state: "detached", timeout: 5000 });
+
   step("資料夾全文搜尋：建立索引（含子資料夾）、多關鍵字搜尋、跳頁並清除索引");
   const searchRoot = join(work, "全文搜尋");
   const searchSub = join(searchRoot, "子資料夾");

@@ -423,8 +423,16 @@ export interface DocumentDiffResult {
   rightScannedPages: number[];
 }
 
-/** 比對兩份開啟中的文件，回傳差異區段與字元位置（供並排比較畫面標色與跳頁）。沒有文字層的頁面（掃描檔）會列在 scannedPages 中，不納入比對。 */
+let diffCancelRequested = false;
+
+/** 要求取消目前正在進行的差異比對。 */
+export function cancelDocumentDiff() {
+  diffCancelRequested = true;
+}
+
+/** 比對兩份開啟中的文件，回傳差異區段與字元位置（供並排比較畫面標色與跳頁）。沒有文字層的頁面（掃描檔）會列在 scannedPages 中，不納入比對。可呼叫 cancelDocumentDiff() 中止。 */
 export async function computeDocumentDiff(leftTab: DocTab, rightTab: DocTab): Promise<DocumentDiffResult> {
+  diffCancelRequested = false;
   const extractSide = async (tab: DocTab): Promise<{ flat: Array<DiffChar & { page: number }>; scanned: number[] }> => {
     const flat: Array<DiffChar & { page: number }> = [];
     const scanned: number[] = [];
@@ -440,16 +448,16 @@ export async function computeDocumentDiff(leftTab: DocTab, rightTab: DocTab): Pr
     return { flat, scanned };
   };
   const [left, right] = await Promise.all([extractSide(leftTab), extractSide(rightTab)]);
-  const spans = diffDocumentChars(left.flat.map((c) => c.ch), right.flat.map((c) => c.ch));
+  const spans = await diffDocumentChars(left.flat.map((c) => c.ch), right.flat.map((c) => c.ch), { isCancelled: () => diffCancelRequested });
   return { spans, leftFlat: left.flat, rightFlat: right.flat, leftScannedPages: left.scanned, rightScannedPages: right.scanned };
 }
 
-/** 把差異清單匯出成 PDF 報告。 */
-export async function exportDiffReport(leftTab: DocTab, rightTab: DocTab, entries: DiffEntry[]) {
+/** 把差異清單匯出成 PDF 報告；未比對（掃描檔）的頁碼也會列在報告中。 */
+export async function exportDiffReport(leftTab: DocTab, rightTab: DocTab, entries: DiffEntry[], unscanned: { leftPages: number[]; rightPages: number[] } = { leftPages: [], rightPages: [] }) {
   const path = await api().saveDialog("匯出差異比對報告", `差異比對-${stem(leftTab)}-vs-${stem(rightTab)}.pdf`);
   if (!path) return;
   await guard("匯出失敗", async () => {
-    const data = await engine.buildDiffReportPdf(leftTab.name, rightTab.name, entries);
+    const data = await engine.buildDiffReportPdf(leftTab.name, rightTab.name, entries, unscanned);
     await api().writeFile(path, data);
     toast("已匯出差異比對報告");
   });

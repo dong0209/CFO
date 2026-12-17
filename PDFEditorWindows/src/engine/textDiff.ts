@@ -1,10 +1,17 @@
-import type { DiffSpan } from "./types";
+import type { DiffSpan, DiffSpanKind } from "./types";
 
 /**
  * 兩版文件差異比對的純邏輯（不依賴 mupdf，方便單元測試）。
  * 比對以「字元」為單位，逐一略過空白字元（含換行、全形空白），所以排版重排、
  * 換行位置不同、前後多出的空白不會被當成差異；全形數字／英文字母會先轉成半形再比對，
  * 所以單純的全半形差異也不會被當成差異。
+ *
+ * 差異演算法：Myers 的線性空間（divide and conquer／middle snake）版本，移植自
+ * Google diff-match-patch 的 diff_bisect_／diff_bisectSplit_（Apache License 2.0，
+ * Copyright 2018 The diff-match-patch Authors），改成操作已標準化、過濾過空白的字元陣列。
+ * 原本逐一保存每一步 d 的完整陣列（O(編輯距離²) 記憶體），長文件差異大時會用掉非常多
+ * 記憶體甚至讓程式當掉；線性空間版本只需要 O(文件長度) 記憶體。比對過程中會定期把控制權
+ *交還給事件迴圈（不會整段鎖住畫面）並檢查是否已取消。
  */
 
 /** 全形字元（U+FF01–FF5E）轉半形；全形空白（U+3000）轉半形空白。其餘字元不變。 */
@@ -26,7 +33,7 @@ interface Filtered {
   map: number[];
 }
 
-function filterSignificant(chars: string[]): Filtered {
+export function filterSignificant(chars: string[]): Filtered {
   const out: string[] = [];
   const map: number[] = [];
   chars.forEach((raw, i) => {
@@ -38,107 +45,184 @@ function filterSignificant(chars: string[]): Filtered {
   return { chars: out, map };
 }
 
-type EditOp = { type: "equal" | "delete" | "insert"; a: number; b: number };
-
-/**
- * Myers 最短編輯距離演算法，回傳以「保留（equal）／刪除（delete）／插入（insert）」
- * 表示的編輯序列（索引皆為過濾後陣列的索引）。
- */
-function myersDiff(a: string[], b: string[]): EditOp[] {
-  const n = a.length;
-  const m = b.length;
-  if (n === 0 && m === 0) return [];
-  const max = n + m;
-  const offset = max;
-  const v = new Int32Array(2 * max + 1);
-  const trace: Int32Array[] = [];
-  let found = -1;
-  for (let d = 0; d <= max; d++) {
-    trace.push(v.slice());
-    for (let k = -d; k <= d; k += 2) {
-      let x: number;
-      if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
-        x = v[offset + k + 1];
-      } else {
-        x = v[offset + k - 1] + 1;
-      }
-      let y = x - k;
-      while (x < n && y < m && a[x] === b[y]) {
-        x++;
-        y++;
-      }
-      v[offset + k] = x;
-      if (x >= n && y >= m) {
-        found = d;
-        break;
-      }
-    }
-    if (found >= 0) break;
+/** 使用者要求取消比對時丟出；呼叫端可用 instanceof 判斷。 */
+export class DiffCancelledError extends Error {
+  constructor() {
+    super("比對已取消");
+    this.name = "DiffCancelledError";
   }
-
-  // 回溯重建編輯序列
-  const ops: EditOp[] = [];
-  let x = n;
-  let y = m;
-  for (let d = trace.length - 1; d >= 0 && (x > 0 || y > 0); d--) {
-    const prevV = trace[d];
-    const k = x - y;
-    let prevK: number;
-    if (k === -d || (k !== d && prevV[offset + k - 1] < prevV[offset + k + 1])) {
-      prevK = k + 1;
-    } else {
-      prevK = k - 1;
-    }
-    const prevX = prevV[offset + prevK];
-    const prevY = prevX - prevK;
-    while (x > prevX && y > prevY) {
-      ops.push({ type: "equal", a: x - 1, b: y - 1 });
-      x--;
-      y--;
-    }
-    if (d > 0) {
-      if (x === prevX) ops.push({ type: "insert", a: x, b: y - 1 });
-      else ops.push({ type: "delete", a: x - 1, b: y });
-      x = prevX;
-      y = prevY;
-    }
-  }
-  ops.reverse();
-  return ops;
 }
 
-/** 把逐字元的編輯序列（equal/delete/insert）合併成連續區段，並把相鄰的 delete+insert 視為同一筆「變更」。 */
-function groupOps(ops: EditOp[]): Array<{ kind: "equal" | "delete" | "insert" | "replace"; aStart: number; aEnd: number; bStart: number; bEnd: number }> {
-  type Run = { kind: "equal" | "delete" | "insert"; aStart: number; aEnd: number; bStart: number; bEnd: number };
-  const runs: Run[] = [];
-  for (const op of ops) {
-    const last = runs[runs.length - 1];
-    if (op.type === "equal") {
-      if (last && last.kind === "equal" && last.aEnd === op.a && last.bEnd === op.b) {
-        last.aEnd = op.a + 1;
-        last.bEnd = op.b + 1;
-      } else {
-        runs.push({ kind: "equal", aStart: op.a, aEnd: op.a + 1, bStart: op.b, bEnd: op.b + 1 });
+type RunKind = "equal" | "delete" | "insert";
+interface Run {
+  kind: RunKind;
+  aStart: number;
+  aEnd: number;
+  bStart: number;
+  bEnd: number;
+}
+
+interface DiffYielder {
+  /** 在每一輪遞迴／每一步 d 呼叫：節流地把控制權交還事件迴圈，並檢查是否已取消。 */
+  tick(): Promise<void>;
+}
+
+function createYielder(isCancelled?: () => boolean): DiffYielder {
+  let lastYield = Date.now();
+  let calls = 0;
+  return {
+    async tick() {
+      calls++;
+      if (isCancelled?.()) throw new DiffCancelledError();
+      if (calls % 16 === 0 || Date.now() - lastYield > 20) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        lastYield = Date.now();
+        if (isCancelled?.()) throw new DiffCancelledError();
       }
-    } else if (op.type === "delete") {
-      if (last && last.kind === "delete" && last.aEnd === op.a) {
-        last.aEnd = op.a + 1;
+    },
+  };
+}
+
+/**
+ * 在 [aLo,aHi) × [bLo,bHi) 範圍內找出 Myers 定義的「middle snake」交會點，
+ * 只需要 O(區間長度) 的輔助空間（兩個長度為 2*maxD+2 的陣列），不會隨編輯距離平方成長。
+ */
+async function bisect(a: string[], aLo: number, aHi: number, b: string[], bLo: number, bHi: number, yielder: DiffYielder): Promise<{ x: number; y: number }> {
+  const n = aHi - aLo;
+  const m = bHi - bLo;
+  // +1 是保險：理論上交會點會在 ceil((n+m)/2) 步內出現，但這個數字剛好等於上限時，
+  // 單純 `d < maxD` 的迴圈會少跑最後一輪、找不到交會點，所以多留一輪緩衝。
+  const maxD = Math.max(1, Math.ceil((n + m) / 2) + 1);
+  const vOffset = maxD;
+  const vSize = 2 * maxD + 2;
+  const v1 = new Array<number>(vSize).fill(-1);
+  const v2 = new Array<number>(vSize).fill(-1);
+  v1[vOffset + 1] = 0;
+  v2[vOffset + 1] = 0;
+  const delta = n - m;
+  const front = delta % 2 !== 0;
+  let k1start = 0;
+  let k1end = 0;
+  let k2start = 0;
+  let k2end = 0;
+
+  for (let d = 0; d < maxD; d++) {
+    await yielder.tick();
+
+    for (let k1 = -d + k1start; k1 <= d - k1end; k1 += 2) {
+      const k1Offset = vOffset + k1;
+      let x1: number;
+      if (k1 === -d || (k1 !== d && v1[k1Offset - 1] < v1[k1Offset + 1])) {
+        x1 = v1[k1Offset + 1];
       } else {
-        runs.push({ kind: "delete", aStart: op.a, aEnd: op.a + 1, bStart: op.b, bEnd: op.b });
+        x1 = v1[k1Offset - 1] + 1;
       }
-    } else {
-      if (last && last.kind === "insert" && last.bEnd === op.b) {
-        last.bEnd = op.b + 1;
+      let y1 = x1 - k1;
+      while (x1 < n && y1 < m && a[aLo + x1] === b[bLo + y1]) {
+        x1++;
+        y1++;
+      }
+      v1[k1Offset] = x1;
+      if (x1 > n) {
+        k1end += 2;
+      } else if (y1 > m) {
+        k1start += 2;
+      } else if (front) {
+        const k2Offset = vOffset + delta - k1;
+        if (k2Offset >= 0 && k2Offset < vSize && v2[k2Offset] !== -1) {
+          const mirroredX2 = n - v2[k2Offset];
+          if (x1 >= mirroredX2) return { x: aLo + x1, y: bLo + y1 };
+        }
+      }
+    }
+
+    for (let k2 = -d + k2start; k2 <= d - k2end; k2 += 2) {
+      const k2Offset = vOffset + k2;
+      let x2: number;
+      if (k2 === -d || (k2 !== d && v2[k2Offset - 1] < v2[k2Offset + 1])) {
+        x2 = v2[k2Offset + 1];
       } else {
-        runs.push({ kind: "insert", aStart: op.a, aEnd: op.a, bStart: op.b, bEnd: op.b + 1 });
+        x2 = v2[k2Offset - 1] + 1;
+      }
+      let y2 = x2 - k2;
+      while (x2 < n && y2 < m && a[aLo + n - x2 - 1] === b[bLo + m - y2 - 1]) {
+        x2++;
+        y2++;
+      }
+      v2[k2Offset] = x2;
+      if (x2 > n) {
+        k2end += 2;
+      } else if (y2 > m) {
+        k2start += 2;
+      } else if (!front) {
+        const k1Offset = vOffset + delta - k2;
+        if (k1Offset >= 0 && k1Offset < vSize && v1[k1Offset] !== -1) {
+          const x1 = v1[k1Offset];
+          const y1 = vOffset + x1 - k1Offset;
+          const mirroredX2 = n - x2;
+          if (x1 >= mirroredX2) return { x: aLo + x1, y: bLo + y1 };
+        }
       }
     }
   }
-  // 相鄰的 delete 接 insert（或 insert 接 delete）視為一筆「變更」（黃色），而不是分開的刪除＋新增
-  const merged: Array<{ kind: "equal" | "delete" | "insert" | "replace"; aStart: number; aEnd: number; bStart: number; bEnd: number }> = [];
-  for (let i = 0; i < runs.length; i++) {
-    const r = runs[i];
-    const next = runs[i + 1];
+  // 依 Myers 的理論保證，交會點必定會在 maxD 步內找到；走到這裡代表實作有誤，而不是正常情況。
+  throw new Error("diff bisect 內部錯誤：在理論保證的範圍內找不到交會點");
+}
+
+/** 計算 [aLo,aHi) × [bLo,bHi) 範圍內的差異，按順序回傳區段（已去除共同前後綴）。 */
+async function diffBox(a: string[], aLo: number, aHi: number, b: string[], bLo: number, bHi: number, yielder: DiffYielder): Promise<Run[]> {
+  await yielder.tick();
+
+  let prefix = 0;
+  const maxPrefix = Math.min(aHi - aLo, bHi - bLo);
+  while (prefix < maxPrefix && a[aLo + prefix] === b[bLo + prefix]) prefix++;
+  let suffix = 0;
+  const maxSuffix = Math.min(aHi - aLo - prefix, bHi - bLo - prefix);
+  while (suffix < maxSuffix && a[aHi - 1 - suffix] === b[bHi - 1 - suffix]) suffix++;
+
+  const innerALo = aLo + prefix;
+  const innerAHi = aHi - suffix;
+  const innerBLo = bLo + prefix;
+  const innerBHi = bHi - suffix;
+
+  const runs: Run[] = [];
+  if (prefix > 0) runs.push({ kind: "equal", aStart: aLo, aEnd: aLo + prefix, bStart: bLo, bEnd: bLo + prefix });
+
+  const n = innerAHi - innerALo;
+  const m = innerBHi - innerBLo;
+  if (n > 0 || m > 0) {
+    if (n === 0) {
+      runs.push({ kind: "insert", aStart: innerALo, aEnd: innerALo, bStart: innerBLo, bEnd: innerBHi });
+    } else if (m === 0) {
+      runs.push({ kind: "delete", aStart: innerALo, aEnd: innerAHi, bStart: innerBLo, bEnd: innerBLo });
+    } else {
+      const { x, y } = await bisect(a, innerALo, innerAHi, b, innerBLo, innerBHi, yielder);
+      const left = await diffBox(a, innerALo, x, b, innerBLo, y, yielder);
+      const right = await diffBox(a, x, innerAHi, b, y, innerBHi, yielder);
+      runs.push(...left, ...right);
+    }
+  }
+
+  if (suffix > 0) runs.push({ kind: "equal", aStart: aHi - suffix, aEnd: aHi, bStart: bHi - suffix, bEnd: bHi });
+  return runs;
+}
+
+/** 把相鄰同類型的區段合併，並把緊鄰的 delete+insert（或 insert+delete）視為同一筆「變更」。 */
+function mergeRuns(runs: Run[]): Array<{ kind: DiffSpanKind; aStart: number; aEnd: number; bStart: number; bEnd: number }> {
+  const coalesced: Run[] = [];
+  for (const run of runs) {
+    const last = coalesced[coalesced.length - 1];
+    if (last && last.kind === run.kind && last.aEnd === run.aStart && last.bEnd === run.bStart) {
+      last.aEnd = run.aEnd;
+      last.bEnd = run.bEnd;
+    } else {
+      coalesced.push({ ...run });
+    }
+  }
+  const merged: Array<{ kind: DiffSpanKind; aStart: number; aEnd: number; bStart: number; bEnd: number }> = [];
+  for (let i = 0; i < coalesced.length; i++) {
+    const r = coalesced[i];
+    const next = coalesced[i + 1];
     if (next && ((r.kind === "delete" && next.kind === "insert") || (r.kind === "insert" && next.kind === "delete"))) {
       merged.push({ kind: "replace", aStart: Math.min(r.aStart, next.aStart), aEnd: Math.max(r.aEnd, next.aEnd), bStart: Math.min(r.bStart, next.bStart), bEnd: Math.max(r.bEnd, next.bEnd) });
       i++;
@@ -149,15 +233,23 @@ function groupOps(ops: EditOp[]): Array<{ kind: "equal" | "delete" | "insert" | 
   return merged;
 }
 
+export interface DiffOptions {
+  /** 回傳 true 時中止比對（丟出 DiffCancelledError）。 */
+  isCancelled?: () => boolean;
+}
+
 /**
  * 比對兩份文件已攤平（跨頁串接）的字元陣列，回傳差異區段列表（已依原始索引，含空白字元）。
  * `leftChars`／`rightChars` 應包含完整文字（含空白、換行），比對時會自動忽略空白差異。
+ * 比對過程中會定期讓出控制權給事件迴圈（長文件也不會整個鎖住畫面），並可透過
+ * `options.isCancelled` 隨時取消（取消時丟出 DiffCancelledError）。
  */
-export function diffDocumentChars(leftChars: string[], rightChars: string[]): DiffSpan[] {
+export async function diffDocumentChars(leftChars: string[], rightChars: string[], options: DiffOptions = {}): Promise<DiffSpan[]> {
   const left = filterSignificant(leftChars);
   const right = filterSignificant(rightChars);
-  const ops = myersDiff(left.chars, right.chars);
-  const groups = groupOps(ops);
+  const yielder = createYielder(options.isCancelled);
+  const runs = left.chars.length === 0 && right.chars.length === 0 ? [] : await diffBox(left.chars, 0, left.chars.length, right.chars, 0, right.chars.length, yielder);
+  const groups = mergeRuns(runs);
 
   const toOriginal = (map: number[], filteredIndex: number, isEnd: boolean): number => {
     if (map.length === 0) return 0;
@@ -167,9 +259,9 @@ export function diffDocumentChars(leftChars: string[], rightChars: string[]): Di
 
   return groups.map((g) => ({
     kind: g.kind,
-    leftStart: g.aStart === g.aEnd ? toOriginal(left.map, g.aStart, false) : toOriginal(left.map, g.aStart, false),
+    leftStart: toOriginal(left.map, g.aStart, false),
     leftEnd: g.aStart === g.aEnd ? toOriginal(left.map, g.aStart, false) : toOriginal(left.map, g.aEnd, true),
-    rightStart: g.bStart === g.bEnd ? toOriginal(right.map, g.bStart, false) : toOriginal(right.map, g.bStart, false),
+    rightStart: toOriginal(right.map, g.bStart, false),
     rightEnd: g.bStart === g.bEnd ? toOriginal(right.map, g.bStart, false) : toOriginal(right.map, g.bEnd, true),
   }));
 }

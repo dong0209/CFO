@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { computeDocumentDiff, type DocumentDiffResult, exportDiffReport, guard } from "../state/actions";
-import { type DiffEntry, summarizeDiffSpans } from "../engine/textDiff";
+import { cancelDocumentDiff, computeDocumentDiff, type DocumentDiffResult, exportDiffReport, guard } from "../state/actions";
+import { DiffCancelledError, type DiffEntry, summarizeDiffSpans } from "../engine/textDiff";
 import type { DiffChar, DiffSpanKind, Rect } from "../engine/types";
 import { engine } from "../lib/engine";
 import { type DocTab, setState, useStore } from "../state/store";
@@ -60,9 +60,10 @@ export function Compare() {
     if (!left || !right || left.key === right.key) return;
     setDiffLoading(true);
     try {
-      await guard("比對失敗", async () => {
-        setDiffResult(await computeDocumentDiff(left, right));
-      });
+      const result = await computeDocumentDiff(left, right);
+      setDiffResult(result);
+    } catch (e) {
+      if (!(e instanceof DiffCancelledError)) await guard("比對失敗", () => Promise.reject(e));
     } finally {
       setDiffLoading(false);
     }
@@ -107,8 +108,9 @@ export function Compare() {
             {diffLoading ? "比對中…" : "開始比對"}
           </button>
         )}
-        {diffMode && entries.length > 0 && (
-          <button onClick={() => left && right && exportDiffReport(left, right, entries)}>匯出報告</button>
+        {diffMode && diffLoading && <button onClick={cancelDocumentDiff}>取消</button>}
+        {diffMode && diffResult && (
+          <button onClick={() => left && right && diffResult && exportDiffReport(left, right, entries, { leftPages: diffResult.leftScannedPages, rightPages: diffResult.rightScannedPages })}>匯出報告</button>
         )}
         <span className="spacer" />
         <button className="icon-button" title="關閉 (Esc)" aria-label="關閉" onClick={close}>
@@ -132,7 +134,14 @@ export function Compare() {
                 <span className="diff-swatch diff-insert" /> 新增　<span className="diff-swatch diff-delete" /> 刪除　<span className="diff-swatch diff-replace" /> 變更
               </span>
             </div>
-            {entries.length === 0 && <div className="compare-diff-empty muted">兩份文件的文字內容完全相同（已忽略排版重排與全半形差異）。</div>}
+            {entries.length === 0 && diffResult && (diffResult.leftScannedPages.length > 0 || diffResult.rightScannedPages.length > 0) && (
+              <div className="compare-diff-empty muted">
+                已比對的頁面沒有差異，另有舊版 {diffResult.leftScannedPages.length} 頁、新版 {diffResult.rightScannedPages.length} 頁是掃描檔未納入比對（已忽略排版重排與全半形差異）。
+              </div>
+            )}
+            {entries.length === 0 && diffResult && diffResult.leftScannedPages.length === 0 && diffResult.rightScannedPages.length === 0 && (
+              <div className="compare-diff-empty muted">兩份文件的文字內容完全相同（已忽略排版重排與全半形差異）。</div>
+            )}
             <ul>
               {entries.map((entry, i) => (
                 <li key={i} className={i === activeEntry ? "active" : ""}>
