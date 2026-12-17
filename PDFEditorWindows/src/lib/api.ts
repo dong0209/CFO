@@ -28,7 +28,7 @@ export interface MessageOptions {
 }
 
 export interface DesktopApi {
-  openFiles(kind: "pdf" | "images", multiple: boolean, title?: string): Promise<LoadedFile[]>;
+  openFiles(kind: "pdf" | "images" | "certificate", multiple: boolean, title?: string): Promise<LoadedFile[]>;
   readFile(path: string): Promise<LoadedFile>;
   saveDialog(title: string, defaultName: string, kind?: "pdf" | "text"): Promise<string | null>;
   chooseFolder(title: string): Promise<string | null>;

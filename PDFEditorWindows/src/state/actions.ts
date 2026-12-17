@@ -81,6 +81,9 @@ async function openLoaded(file: LoadedFile) {
     await addTab(id, file.name, file.path, security);
     await api().recent.add(file.path);
     await refreshRecent();
+    if (await engine.hasSignatureFields(id)) {
+      await alertDialog("文件已有數位簽章", "這份文件已經有數位簽章。繼續編輯並儲存可能會讓既有簽章失效（除非另存新檔），請在確定需要修改時再繼續。");
+    }
   });
 }
 
@@ -823,6 +826,24 @@ export async function removeSecurityDocument() {
     await api().writeFile(path, data);
     await alertDialog("已移除密碼與限制", `已另存沒有密碼、沒有權限限制的版本至「${baseName(path)}」。`);
   });
+}
+
+// MARK: - 數位簽章
+
+/**
+ * 用使用者的 .pfx／.p12 憑證在指定位置加上真正的 PKCS#7／CMS 數位簽章，另存成新檔（不覆蓋原檔，
+ * 也不會動到目前開啟中分頁的內容）。密碼只在這次呼叫中使用，呼叫完成後不會被保留。
+ */
+export async function signDocumentAction(tab: DocTab, pageIndex: number, rect: Rect, pfxBytes: Uint8Array, password: string, signerLabel?: string): Promise<boolean> {
+  const path = await api().saveDialog("數位簽章", `${stem(tab)}-已簽署.pdf`);
+  if (!path) return false;
+  const ok = await guard("簽署失敗", async () => {
+    const data = await engine.signDocument(tab.engineId, pageIndex, rect, pfxBytes, password, signerLabel);
+    await api().writeFile(path, data);
+    await alertDialog("已完成數位簽章", `已另存已簽署的版本至「${baseName(path)}」。`);
+    return true;
+  });
+  return ok ?? false;
 }
 
 // MARK: - 頁面

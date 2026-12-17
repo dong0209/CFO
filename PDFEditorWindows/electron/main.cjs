@@ -295,9 +295,11 @@ function registerIpc() {
   ipcMain.handle("dialog:open", async (_e, { kind, multiple, title }) => {
     const filters = kind === "images"
       ? [{ name: "圖片", extensions: IMAGE_EXTENSIONS }]
-      : [{ name: "PDF 文件", extensions: ["pdf"] }];
+      : kind === "certificate"
+        ? [{ name: "憑證檔", extensions: ["pfx", "p12"] }]
+        : [{ name: "PDF 文件", extensions: ["pdf"] }];
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: title ?? (kind === "images" ? "選擇圖片" : "開啟 PDF"),
+      title: title ?? (kind === "images" ? "選擇圖片" : kind === "certificate" ? "選擇憑證檔（.pfx／.p12）" : "開啟 PDF"),
       filters,
       properties: ["openFile", ...(multiple ? ["multiSelections"] : [])],
     });

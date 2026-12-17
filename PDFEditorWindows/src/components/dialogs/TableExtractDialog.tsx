@@ -206,7 +206,7 @@ export function TableExtractDialog({ tab, done }: { tab: DocTab; done: Done }) {
 }
 
 /** 在頁面縮圖上用滑鼠拖曳框選範圍（頁面座標）。 */
-function RegionPicker({ tab, page, onPageChange, rect, onRectChange }: { tab: DocTab; page: number; onPageChange: (p: number) => void; rect: Rect | null; onRectChange: (r: Rect) => void }) {
+export function RegionPicker({ tab, page, onPageChange, rect, onRectChange }: { tab: DocTab; page: number; onPageChange: (p: number) => void; rect: Rect | null; onRectChange: (r: Rect) => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [drag, setDrag] = useState<{ start: [number, number]; current: [number, number] } | null>(null);
   const previewWidth = 420;

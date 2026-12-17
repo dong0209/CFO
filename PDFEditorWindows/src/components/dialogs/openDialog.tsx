@@ -3,13 +3,16 @@ import { showModal } from "../Modal";
 import {
   AboutDialog, CompressDialog, ExportImagesDialog, MetadataDialog, OcrDialog, PageNumberDialog, PasswordDialog, ShortcutsDialog, SplitDialog, WatermarkDialog,
 } from "./DocumentDialogs";
+import { DigitalSignatureDialog } from "./DigitalSignatureDialog";
 import { openSignatures } from "./SignatureDialog";
 import { FormFieldDialog } from "./FormFieldDialog";
 import { RedactionDialog } from "./RedactionDialog";
 import { StampDialog } from "./StampDialog";
 import { TableExtractDialog } from "./TableExtractDialog";
 
-export type DialogName = "watermark" | "page-numbers" | "password" | "compress" | "metadata" | "split" | "export-images" | "ocr" | "signatures" | "shortcuts" | "about" | "redaction-rules" | "stamps" | "table-extract" | "form-fields";
+export type DialogName =
+  | "watermark" | "page-numbers" | "password" | "compress" | "metadata" | "split" | "export-images" | "ocr" | "signatures" | "shortcuts" | "about"
+  | "redaction-rules" | "stamps" | "table-extract" | "form-fields" | "digital-signature";
 
 /** 以名稱開啟對話框（供選單、工具列與右鍵選單使用）。 */
 export function openDialog(name: DialogName) {
@@ -32,6 +35,7 @@ export function openDialog(name: DialogName) {
       case "stamps": return <StampDialog tab={tab} done={done} />;
       case "table-extract": return <TableExtractDialog tab={tab} done={done} />;
       case "form-fields": return <FormFieldDialog tab={tab} done={done} />;
+      case "digital-signature": return <DigitalSignatureDialog tab={tab} done={done} />;
     }
   });
 }

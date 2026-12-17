@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as mupdf from "mupdf";
+import forge from "node-forge";
 import { _electron as electron } from "playwright-core";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1416,6 +1417,91 @@ try {
     assert.ok(!acroForm.isNull(), "應正確建立 AcroForm，其他 PDF 讀取器才能辨識這是表單欄位");
     assert.ok(acroForm.get("Fields").length > 0, "AcroForm/Fields 應包含已建立的欄位");
   }
+
+  step("數位簽章：用 .pfx 憑證簽署、PKCS#7 結構正確；開啟已簽章文件會先警告；驗證畫面列出簽署者與是否被修改（第 9 點）");
+  const signBase = join(work, "待簽署.pdf");
+  {
+    const doc = new mupdf.PDFDocument();
+    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, {}, ""));
+    writeFileSync(signBase, doc.saveToBuffer("").asUint8Array());
+  }
+  const pfxPath = join(work, "測試憑證.pfx");
+  {
+    const keys = forge.pki.rsa.generateKeyPair(2048);
+    const cert = forge.pki.createCertificate();
+    cert.publicKey = keys.publicKey;
+    cert.serialNumber = "01";
+    cert.validity.notBefore = new Date(Date.now() - 86400000);
+    cert.validity.notAfter = new Date(Date.now() + 365 * 86400000);
+    const attrs = [{ name: "commonName", value: "E2E Test Signer" }];
+    cert.setSubject(attrs);
+    cert.setIssuer(attrs);
+    cert.sign(keys.privateKey, forge.md.sha256.create());
+    const p12Asn1 = forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], "e2e-cert-pass", { algorithm: "3des" });
+    writeFileSync(pfxPath, Buffer.from(forge.asn1.toDer(p12Asn1).getBytes(), "binary"));
+  }
+
+  await openFiles([signBase]);
+  await waitTabName("待簽署.pdf");
+  await menu("digital-signature");
+  await page.locator(".dialog").waitFor();
+  await page.waitForFunction(() => document.querySelector(".dialog")?.textContent?.includes("這份文件目前沒有數位簽章"), null, { timeout: 5000 });
+
+  {
+    const box = await page.locator(".dialog").locator("div[style*='cursor: crosshair']").boundingBox();
+    assert.ok(box, "應顯示可框選簽章位置的頁面縮圖");
+    await page.mouse.move(box.x + 20, box.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 150, box.y + 60);
+    await page.mouse.up();
+  }
+
+  await mockOpen([pfxPath]);
+  await page.locator(".dialog button", { hasText: "選擇憑證檔" }).click();
+  await page.waitForFunction(() => document.querySelector(".dialog")?.textContent?.includes("測試憑證.pfx"), null, { timeout: 5000 });
+  await page.locator(".dialog .field", { hasText: "憑證密碼" }).locator("input").fill("e2e-cert-pass");
+
+  const signedOut = join(work, "待簽署-已簽署.pdf");
+  await mockSave(signedOut);
+  await page.locator(".dialog .primary", { hasText: "簽署並另存新檔" }).click();
+  await page.locator('.dialog:has-text("已完成數位簽章")').waitFor({ timeout: 15000 });
+  await page.locator('.dialog:has-text("已完成數位簽章") .primary').click();
+  await page.waitForTimeout(300);
+  assert.ok(existsSync(signedOut), "應另存已簽署的檔案");
+  {
+    const doc = mupdf.Document.openDocument(readFileSync(signedOut), "application/pdf").asPDF();
+    const acroForm = doc.getTrailer().get("Root").get("AcroForm");
+    assert.ok(!acroForm.isNull(), "簽署後應有 AcroForm");
+    const fields = acroForm.get("Fields");
+    assert.equal(fields.length, 1, "應有 1 個簽章欄位");
+    const sig = fields.get(0).get("V");
+    assert.equal(sig.get("Type").asName(), "Sig");
+    assert.equal(sig.get("SubFilter").asName(), "adbe.pkcs7.detached", "應為真正的 PKCS#7 簽章，不是純視覺標記");
+    assert.ok(!sig.get("Contents").isNull(), "應有簽章內容");
+  }
+  await page.locator(".dialog button", { hasText: /^取消$/ }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
+  // 開啟已有簽章的文件前應該先警告，提醒繼續編輯可能讓簽章失效。
+  await openFiles([signedOut]);
+  await waitTabName("待簽署-已簽署.pdf");
+  await page.locator('.dialog:has-text("文件已有數位簽章")').waitFor({ timeout: 10000 });
+  const warnText = await page.locator('.dialog:has-text("文件已有數位簽章")').textContent();
+  assert.ok(/可能會讓既有簽章失效/.test(warnText), `應提醒繼續編輯可能讓簽章失效：${warnText}`);
+  await page.locator('.dialog:has-text("文件已有數位簽章") .primary').click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
+  // 驗證畫面：應列出剛剛簽的那個簽章，簽署者、簽署時間、沒有被竄改（分開顯示，不是只說「通過」）。
+  await menu("digital-signature");
+  await page.locator(".dialog").waitFor();
+  await page.waitForSelector(".signature-check-item", { timeout: 5000 });
+  const verifyText = await page.locator(".signature-check-item").first().textContent();
+  assert.ok(verifyText.includes("E2E Test Signer"), `應顯示簽署者：${verifyText}`);
+  assert.ok(verifyText.includes("自簽署後未被修改"), `文件沒有被竄改時不應顯示失效警告：${verifyText}`);
+  assert.ok(verifyText.includes("未檢查"), `信任與撤銷應標示為「未檢查」，不假裝驗證過：${verifyText}`);
+  assert.ok(!verifyText.includes("已經失效"), `沒有被竄改的簽章不應顯示失效：${verifyText}`);
+  await page.locator(".dialog .dialog-buttons button", { hasText: /^取消$/ }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
   // Tesseract 的 LSTM-only 模式會對沒用到的傳統 OCR 引擎參數印出無害的 "Parameter not found" 警告，與辨識結果無關。
   const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning|Parameter not found/.test(e));

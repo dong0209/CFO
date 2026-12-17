@@ -2,12 +2,15 @@ import * as mupdf from "mupdf";
 import { centeredOrigin, concat, inflate, invert, normalizeRect, pointsBounds, quadBounds, rectContains, rectsIntersect, stampOrigin, textMatrix, transformPoint } from "./geometry";
 import { cleanFontName, type FontRequest, fontRequestFor, isReliableText, ocrFontRequest } from "./fonts";
 import { chunk, moveItems, renderPageNumber } from "./pageRanges";
+import {
+  bytesToBinaryString, bytesToHex, buildDetachedSignature, concatBytes, formatPdfDate, hexToBytes, parsePdfDate, parsePfx, verifyDetachedSignature, writeAsciiAt,
+} from "./pdfSign";
 import { scanText } from "./redaction";
 import type {
   AnnotInfo, DocInfo, ImageFormat, LinkInfo, MarkupKind, Matrix, MergeBookItem, MergeBookOptions, OcrLine, OpenResult, OutlineNode,
   CompressLevel, DiffChar, DiffSpanKind, DocMetadata, ExtractedImage, FormFieldSpec, PageInfo, PageNumberOptions, Point, Quad, Rect, RenderResult, RGB, SaveOptions, SearchHit, ShapeKind,
   EditorPageImage, FontData, ImageEditObject, ImageEditResult,
-  RedactionMatch, RedactionRuleDef, RedactionScanResult,
+  RedactionMatch, RedactionRuleDef, RedactionScanResult, SignatureCheckResult,
   TableLine, TextBoxStyle, TextLine, TextSelection, WatermarkOptions, WidgetInfo, WidgetKind,
 } from "./types";
 
@@ -45,12 +48,21 @@ const METADATA_FIELD_LABELS: Record<keyof DocMetadata, string> = {
 };
 const A4: [number, number] = [595.28, 841.89];
 
+/** 數位簽章 /Contents 預留的十六進位字元數（8KB），足夠容納 RSA-4096 與多張憑證鏈的 CMS 簽章。 */
+const SIG_CONTENTS_HEX_LEN = 16384;
+/** 數位簽章 /ByteRange 每個數字預留的位數；9 位數可支援到約 9.5 億位元組（約 950MB）的檔案。 */
+const SIG_BYTERANGE_DIGITS = 9;
+/** 數位簽章 /ByteRange 的佔位數字；必須在 32 位元整數範圍內（mupdf 的 newInteger 以 32 位元儲存）。 */
+const SIG_BYTERANGE_PLACEHOLDER = 999999999;
+
 interface DocEntry {
   doc: mupdf.PDFDocument;
   /** 目前已驗證的開啟密碼 */
   password: string | null;
   /** 字型字典（物件編號）載入後在 MuPDF 中的名稱 */
   fontNames: Map<number, string | null>;
+  /** 開啟時的原始位元組；驗證數位簽章需要對照簽署當時實際存在的檔案內容，不能用重新存檔後的版本。 */
+  rawBytes: Uint8Array;
 }
 
 /**
@@ -102,7 +114,7 @@ export class PdfEngine {
   open(data: Uint8Array): OpenResult {
     const doc = mupdf.Document.openDocument(data, "application/pdf").asPDF();
     if (!doc) throw new Error("不是有效的 PDF 檔案");
-    const id = this.register(doc);
+    const id = this.register(doc, data);
     return { id, needsPassword: doc.needsPassword() };
   }
 
@@ -253,9 +265,9 @@ export class PdfEngine {
     this.docs.delete(id);
   }
 
-  private register(doc: mupdf.PDFDocument): number {
+  private register(doc: mupdf.PDFDocument, rawBytes: Uint8Array = new Uint8Array()): number {
     const id = this.nextId++;
-    this.docs.set(id, { doc, password: null, fontNames: new Map() });
+    this.docs.set(id, { doc, password: null, fontNames: new Map(), rawBytes });
     if (!doc.needsPassword()) this.ensureJournal(doc);
     return id;
   }
@@ -1033,6 +1045,193 @@ export class PdfEngine {
     for (const item of items) newAnnots.push(item);
     pageObj.put("Annots", newAnnots);
     pageObj.put("Tabs", doc.newName("A"));
+  }
+
+  // MARK: - 數位簽章
+
+  /** 文件裡是否已經有至少一個數位簽章（不論是否仍然有效）；編輯已簽章文件前應該先警告使用者。 */
+  hasSignatureFields(id: number): boolean {
+    const doc = this.doc(id);
+    const acro = doc.getTrailer().get("Root").get("AcroForm");
+    if (acro.isNull()) return false;
+    const fields = acro.get("Fields");
+    if (fields.isNull()) return false;
+    for (let i = 0; i < fields.length; i++) {
+      const field = fields.get(i);
+      if (field.get("FT").asName() === "Sig" && !field.get("V").isNull()) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 用使用者的 .pfx／.p12 憑證檔在指定頁面加上一個真正的 PKCS#7／CMS 數位簽章（不是純視覺標記）。
+   * 密碼只在這次呼叫中使用，不會被記錄或儲存。用增量存檔（incremental update）附加簽章，不會
+   * 改動檔案中既有的位元組，因此不會破壞文件裡原本就有的簽章；即使同一份文件被簽署多次，每一個
+   * 簽章各自涵蓋「簽署當下存在的所有位元組」，彼此不會互相影響。
+   * 回傳簽署後的完整檔案位元組，呼叫端自行存檔（與 save() 的用法一致，不會覆寫目前開啟中的分頁）。
+   */
+  signDocument(id: number, pageIndex: number, rect: Rect, pfxBytes: Uint8Array, password: string, signerLabel?: string): Uint8Array {
+    const parsed = parsePfx(pfxBytes, password);
+    const entry = this.entry(id);
+    // 在目前文件狀態（含尚未存檔的編輯）的一份獨立副本上動手，不影響正在編輯中的分頁。
+    // 一定要用增量存檔取得這份副本：文件裡如果已經有別的簽章，一般的存檔（垃圾回收、重新編號物件）
+    // 會整個重寫檔案、改掉所有位元組位置，使既有簽章當初記錄的 ByteRange 全部對不上而失效；
+    // 增量存檔只會在檔案尾端附加內容，不會動到既有簽章涵蓋的位元組。
+    const baseBytes = (entry.doc.canBeSavedIncrementally() ? entry.doc.saveToBuffer("incremental") : entry.doc.saveToBuffer("")).asUint8Array().slice();
+    const doc = mupdf.Document.openDocument(baseBytes, "application/pdf").asPDF();
+    if (!doc) throw new Error("無法建立文件副本以進行簽署");
+    if (doc.needsPassword() && !doc.authenticatePassword(entry.password ?? "")) throw new Error("無法簽署受密碼保護的文件");
+
+    const root = doc.getTrailer().get("Root");
+    let acro = root.get("AcroForm");
+    if (acro.isNull()) {
+      acro = doc.addObject(doc.newDictionary());
+      root.put("AcroForm", acro);
+      acro.put("Fields", doc.newArray());
+    }
+    acro.put("SigFlags", doc.newInteger(3)); // 文件中已有簽章，且只允許增量存檔
+
+    const sigDict = doc.addObject(doc.newDictionary());
+    sigDict.put("Type", doc.newName("Sig"));
+    sigDict.put("Filter", doc.newName("Adobe.PPKLite"));
+    sigDict.put("SubFilter", doc.newName("adbe.pkcs7.detached"));
+    const byteRangePlaceholder = doc.newArray();
+    for (let i = 0; i < 4; i++) byteRangePlaceholder.push(doc.newInteger(SIG_BYTERANGE_PLACEHOLDER));
+    sigDict.put("ByteRange", byteRangePlaceholder);
+    sigDict.put("Contents", doc.newString("0".repeat(SIG_CONTENTS_HEX_LEN)));
+    sigDict.put("M", doc.newString(formatPdfDate(new Date())));
+    sigDict.put("Name", doc.newString(signerLabel?.trim() || parsed.commonName || "簽署人"));
+
+    const page = this.load(doc, pageIndex);
+    const widget = page.createAnnotation("Widget");
+    const widgetObj = widget.getObject();
+    widget.setRect(rect);
+    widgetObj.put("FT", doc.newName("Sig"));
+    widgetObj.put("T", doc.newString(`簽章 ${Date.now()}`));
+    widgetObj.put("V", sigDict);
+    widgetObj.put("F", 4);
+    widget.update();
+    acro.get("Fields").push(widgetObj);
+
+    if (!doc.canBeSavedIncrementally()) throw new Error("這份文件無法用增量存檔簽署，請先另存一份新檔後再試");
+    const signedBuffer = doc.saveToBuffer("incremental").asUint8Array().slice();
+    const text = bytesToBinaryString(signedBuffer);
+
+    const contentsPlaceholder = "(" + "0".repeat(SIG_CONTENTS_HEX_LEN) + ")";
+    const contentsStart = text.indexOf(contentsPlaceholder);
+    const byteRangeNeedle = "ByteRange[" + Array(4).fill(SIG_BYTERANGE_PLACEHOLDER).join(" ") + "]";
+    const byteRangeStart = text.indexOf(byteRangeNeedle);
+    if (contentsStart < 0 || byteRangeStart < 0) throw new Error("建立簽章欄位失敗，找不到預留的簽章位置");
+    const byteRangeIdx = byteRangeStart + "ByteRange".length;
+
+    const contentsEnd = contentsStart + contentsPlaceholder.length;
+    const range1: [number, number] = [0, contentsStart];
+    const range2: [number, number] = [contentsEnd, signedBuffer.length - contentsEnd];
+    const pad = (n: number) => String(n).padStart(SIG_BYTERANGE_DIGITS, "0");
+    const byteRangeFinal = `[${pad(range1[0])} ${pad(range1[1])} ${pad(range2[0])} ${pad(range2[1])}]`;
+    writeAsciiAt(signedBuffer, byteRangeFinal, byteRangeIdx);
+
+    const digestInput = concatBytes(
+      signedBuffer.subarray(range1[0], range1[0] + range1[1]),
+      signedBuffer.subarray(range2[0], range2[0] + range2[1]),
+    );
+    const signatureDer = buildDetachedSignature(digestInput, parsed.privateKey, parsed.certificate);
+    if (signatureDer.length * 2 > SIG_CONTENTS_HEX_LEN) throw new Error("簽章內容超過預留空間，請使用較小的憑證鏈或較短的金鑰");
+    const hex = bytesToHex(signatureDer).padEnd(SIG_CONTENTS_HEX_LEN, "0");
+    writeAsciiAt(signedBuffer, "<" + hex + ">", contentsStart);
+
+    doc.destroy();
+    return signedBuffer;
+  }
+
+  /**
+   * 驗證文件裡的所有數位簽章：對每一個簽章欄位，用開啟當時的原始位元組重新計算雜湊並比對，
+   * 回報簽署者、簽署時間，以及文件是否在簽署後被修改——分開顯示，不混在一句「通過」或「失敗」裡。
+   * 憑證是否受信任、是否遭撤銷，本程式沒有能力檢查，一律回報「未檢查」。
+   */
+  verifySignatures(id: number): SignatureCheckResult[] {
+    const entry = this.entry(id);
+    const doc = entry.doc;
+    const root = doc.getTrailer().get("Root");
+    const acro = root.get("AcroForm");
+    const results: SignatureCheckResult[] = [];
+    if (acro.isNull()) return results;
+    const fields = acro.get("Fields");
+    if (fields.isNull()) return results;
+
+    const pageOf = (target: mupdf.PDFObject): number | null => {
+      const targetRef = target.isIndirect() ? target.asIndirect() : null;
+      if (targetRef === null) return null;
+      for (let i = 0; i < doc.countPages(); i++) {
+        const page = this.load(doc, i);
+        for (const widget of page.getWidgets()) {
+          const obj = widget.getObject();
+          if (obj.isIndirect() && obj.asIndirect() === targetRef) return i;
+        }
+      }
+      return null;
+    };
+
+    for (let i = 0; i < fields.length; i++) {
+      const field = fields.get(i);
+      if (field.get("FT").asName() !== "Sig") continue;
+      const sig = field.get("V");
+      if (sig.isNull()) continue;
+      const fieldName = field.get("T").isNull() ? `簽章 ${i + 1}` : field.get("T").asString();
+      const signingTime = parsePdfDate(sig.get("M").isNull() ? null : sig.get("M").asString());
+      const pageIndex = pageOf(field);
+
+      try {
+        const byteRangeObj = sig.get("ByteRange");
+        if (byteRangeObj.isNull() || byteRangeObj.length !== 4) throw new Error("簽章缺少 ByteRange，結構不正確");
+        const br = [0, 1, 2, 3].map((k) => byteRangeObj.get(k).asNumber());
+        const raw = entry.rawBytes;
+        if (br[0] + br[1] > raw.length || br[2] + br[3] > raw.length) throw new Error("ByteRange 超出檔案範圍");
+        const content = concatBytes(
+          raw.subarray(br[0], br[0] + br[1]),
+          raw.subarray(br[2], br[2] + br[3]),
+        );
+        // /Contents 剛好是 ByteRange 兩段中間跳過的那一段（PDF 簽章的標準寫法）；直接從檔案原始
+        // 位元組取出十六進位字串解碼，不透過 mupdf 的物件模型讀取字串——它會在遇到 0x00 位元組
+        // （DER 編碼的簽章內容幾乎一定會有）時把字串截斷，讀出來的內容會不完整（已實測確認）。
+        const gap = bytesToBinaryString(raw.subarray(br[0] + br[1], br[2]));
+        const hexMatch = /<([0-9a-fA-F\s]+)>/.exec(gap);
+        if (!hexMatch) throw new Error("找不到 /Contents 的十六進位簽章內容");
+        const contentsBytes = hexToBytes(hexMatch[1]);
+        const signatureDer = trimToDerLength(contentsBytes);
+        const verification = verifyDetachedSignature(signatureDer, content);
+        results.push({
+          fieldName,
+          pageIndex,
+          signerCommonName: verification.commonName,
+          issuerCommonName: verification.issuerCommonName,
+          signingTime,
+          selfSigned: verification.selfSigned,
+          certificateNotBefore: verification.error ? null : verification.notBefore,
+          certificateNotAfter: verification.error ? null : verification.notAfter,
+          modifiedSinceSigning: !verification.digestMatches,
+          trust: "unchecked",
+          revocation: "unchecked",
+          error: verification.error,
+        });
+      } catch (error) {
+        results.push({
+          fieldName,
+          pageIndex,
+          signerCommonName: null,
+          issuerCommonName: null,
+          signingTime,
+          selfSigned: false,
+          certificateNotBefore: null,
+          certificateNotAfter: null,
+          modifiedSinceSigning: true,
+          trust: "unchecked",
+          revocation: "unchecked",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return results;
   }
 
   // MARK: - 頁面
@@ -2328,6 +2527,31 @@ export class PdfEngine {
 }
 
 // MARK: - 輔助函式
+
+/**
+ * 簽章 /Contents 欄位解碼出來的位元組會補上尾端的 0x00 填充（預留空間用），真正的 CMS DER 結構
+ * 比這個欄位短。ASN.1 DER 的最外層是一個 SEQUENCE，長度欄位本身就寫明了內容的實際長度，因此可以
+ * 從結構本身算出真正的結尾，裁掉尾端填充，而不需要另外記錄長度（也是一般 PDF 簽章驗證工具的做法）。
+ */
+function trimToDerLength(bytes: Uint8Array): Uint8Array {
+  if (bytes.length < 2 || bytes[0] !== 0x30) throw new Error("簽章內容不是有效的 DER 結構");
+  const lenByte = bytes[1];
+  let headerLen: number;
+  let contentLen: number;
+  if (lenByte < 0x80) {
+    headerLen = 2;
+    contentLen = lenByte;
+  } else {
+    const numBytes = lenByte & 0x7f;
+    if (numBytes === 0 || numBytes > 4) throw new Error("簽章內容的 DER 長度欄位無法解析");
+    headerLen = 2 + numBytes;
+    contentLen = 0;
+    for (let i = 0; i < numBytes; i++) contentLen = (contentLen << 8) | bytes[2 + i];
+  }
+  const totalLen = headerLen + contentLen;
+  if (totalLen > bytes.length) throw new Error("簽章內容長度與實際位元組不符");
+  return new Uint8Array(bytes.subarray(0, totalLen));
+}
 
 interface StyleFlags {
   bold: boolean;

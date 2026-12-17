@@ -34,6 +34,7 @@ registerCommands({
   "redaction-rules": () => openDialog("redaction-rules"),
   "table-extract": () => openDialog("table-extract"),
   "form-fields": () => openDialog("form-fields"),
+  "digital-signature": () => openDialog("digital-signature"),
   "image-edit": () => openImageEditor(),
   "folder-search": () => showModal<void>((done) => <FolderSearchDialog done={done} />),
   shortcuts: () => openDialog("shortcuts"),

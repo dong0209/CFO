@@ -224,6 +224,9 @@ select.widget { color: #000; background: rgba(255, 255, 255, 0.85); }
 .signature-list { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; }
 .signature-item { background: #fff; padding: 6px; width: 170px; height: 76px; flex: none; }
 .signature-item img { max-width: 100%; max-height: 100%; }
+.signature-check-list { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto; }
+.signature-check-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; }
+.signature-check-item p { margin: 2px 0; }
 .signature-pad { background: #fff; border: 1px dashed #999; border-radius: 6px; touch-action: none; cursor: crosshair; display: block; }
 .signature-baseline { stroke: #ccc; }
 .warning { color: var(--danger); font-size: 12px; margin: 8px 0; font-weight: 600; }

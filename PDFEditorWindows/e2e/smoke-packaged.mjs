@@ -16,10 +16,11 @@
 import { listPackage } from "@electron/asar";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as mupdf from "mupdf";
+import forge from "node-forge";
 import { _electron as electron } from "playwright-core";
 
 const exePaths = process.argv.slice(2);
@@ -145,6 +146,52 @@ async function smokeTestDirectExe(exePath, samplePdf, work) {
     );
     assert.ok(existsSync(written), `應成功寫出 xlsx：${written}`);
     console.log("  ✓ 已成功匯出 Excel（確認 exceljs 在打包後的主程序中可用）");
+
+    // 3b. 能做數位簽章：實際跑過「新增簽章」整個畫面流程，確認 node-forge 在打包、壓縮過的
+    //     正式建置中也能正確運作（第 9 項新增的加密套件同樣要通過這個健檢）。
+    const pfxPath = join(work, "smoke-cert.pfx");
+    {
+      const keys = forge.pki.rsa.generateKeyPair(2048);
+      const cert = forge.pki.createCertificate();
+      cert.publicKey = keys.publicKey;
+      cert.serialNumber = "01";
+      cert.validity.notBefore = new Date(Date.now() - 86400000);
+      cert.validity.notAfter = new Date(Date.now() + 365 * 86400000);
+      const attrs = [{ name: "commonName", value: "Smoke Test Signer" }];
+      cert.setSubject(attrs);
+      cert.setIssuer(attrs);
+      cert.sign(keys.privateKey, forge.md.sha256.create());
+      const p12Asn1 = forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], "smoke-pass", { algorithm: "3des" });
+      writeFileSync(pfxPath, Buffer.from(forge.asn1.toDer(p12Asn1).getBytes(), "binary"));
+    }
+    await app.evaluate(({ BrowserWindow }, c) => BrowserWindow.getAllWindows()[0].webContents.send("menu", c), "digital-signature");
+    await page.locator(".dialog").waitFor({ timeout: 10000 });
+    {
+      const box = await page.locator(".dialog").locator("div[style*='cursor: crosshair']").boundingBox();
+      await page.mouse.move(box.x + 20, box.y + 20);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 150, box.y + 60);
+      await page.mouse.up();
+    }
+    await app.evaluate(({ dialog }, p) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [p] }); }, pfxPath);
+    await page.locator(".dialog button", { hasText: "選擇憑證檔" }).click();
+    await page.waitForFunction(() => document.querySelector(".dialog")?.textContent?.includes("smoke-cert.pfx"), null, { timeout: 5000 });
+    await page.locator(".dialog .field", { hasText: "憑證密碼" }).locator("input").fill("smoke-pass");
+    const signedOut = join(work, "smoke-signed.pdf");
+    await app.evaluate(({ dialog }, p) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: p }); }, signedOut);
+    await page.locator(".dialog .primary", { hasText: "簽署並另存新檔" }).click();
+    await page.locator('.dialog:has-text("已完成數位簽章")').waitFor({ timeout: 15000 });
+    await page.locator('.dialog:has-text("已完成數位簽章") .primary').click();
+    await page.waitForTimeout(300);
+    assert.ok(existsSync(signedOut), "應成功另存已簽署的檔案（確認 node-forge 在打包後的正式建置中可用）");
+    {
+      const doc = mupdf.Document.openDocument(readFileSync(signedOut), "application/pdf").asPDF();
+      const sig = doc.getTrailer().get("Root").get("AcroForm").get("Fields").get(0).get("V");
+      assert.equal(sig.get("SubFilter").asName(), "adbe.pkcs7.detached", "應產生真正的 PKCS#7 簽章");
+    }
+    console.log("  ✓ 已成功完成數位簽章（確認 node-forge 在打包後的正式建置中可用）");
+    await page.locator(".dialog button", { hasText: /^取消$/ }).click();
+    await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
     const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning|Parameter not found/.test(e));
     assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);

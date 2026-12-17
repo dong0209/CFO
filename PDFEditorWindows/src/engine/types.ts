@@ -412,3 +412,31 @@ export interface FormFieldSpec {
   /** Tab 鍵移動焦點的順序，數字越小越先；未指定時依建立順序排在最後 */
   tabOrder?: number;
 }
+
+/**
+ * 數位簽章驗證結果：簽署者、簽署時間、文件是否在簽署後被修改，分開顯示，不混在一起說成一句「通過」。
+ * 憑證是否受信任、是否遭撤銷，本程式沒有內建信任清單或連線查詢撤銷清單的能力，一律回報 "unchecked"
+ * （未檢查），不會假裝做過實際上沒做的檢查。
+ */
+export interface SignatureCheckResult {
+  /** 這個簽章對應的表單欄位名稱 */
+  fieldName: string;
+  /** 簽章所在頁碼（0 起算）；找不到對應頁面時為 null */
+  pageIndex: number | null;
+  /** 簽署者（憑證的 commonName），解析失敗時為 null */
+  signerCommonName: string | null;
+  /** 憑證的簽發者（commonName），解析失敗時為 null */
+  issuerCommonName: string | null;
+  /** 簽署時間：來自簽章字典的 /M 欄位，由簽署當下的應用程式填入，未經密碼學驗證 */
+  signingTime: Date | null;
+  /** 憑證是否為自簽憑證 */
+  selfSigned: boolean;
+  certificateNotBefore: Date | null;
+  certificateNotAfter: Date | null;
+  /** 用目前文件位元組重新計算後，是否與簽章當時一致；false 代表文件在簽署後被修改過 */
+  modifiedSinceSigning: boolean;
+  trust: "unchecked";
+  revocation: "unchecked";
+  /** 簽章結構本身無法解析時的錯誤說明（例如檔案損壞）；null 代表結構正常 */
+  error: string | null;
+}
