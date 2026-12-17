@@ -6,15 +6,16 @@
 // _electron.launch 直接連上去做完整的畫面自動化（開啟 PDF、呼叫匯出 Excel 的 IPC）。
 // 免安裝版（portable）是 NSIS 自解壓縮的包裝外殼：執行時會先解壓縮到暫存資料夾、
 // 再另外啟動裡面真正的 Electron 執行檔；Playwright 的除錯連線協定是設計給「直接啟動的
-// Electron 程序」，接到這種外殼程序上連不上（會卡到逾時），所以改用：(1) 實際執行這個
-// exe、確認過程中沒有當掉或噴出「Cannot find module」這類錯誤，(2) 直接讀取解壓縮出來的
-// app.asar 封裝內容，確認 node_modules/exceljs 真的有打包進去——這就是本次要修的 bug 的
-// 根本原因，直接檢查封裝內容比硬要用畫面自動化更可靠。
+// Electron 程序」，接到這種外殼程序上連不上（會卡到逾時），而且實際解壓縮到哪個資料夾
+// 也不保證固定，所以改用：(1) 實際執行這個 exe，確認過程中沒有當掉或噴出
+// 「Cannot find module」這類錯誤，(2) 用 7-Zip 直接讀取這個 exe 本身的封裝內容（不需要
+// 真的解壓縮執行），找出裡面的 app.asar，確認 node_modules/exceljs 真的有打包進去——
+// 這就是本次要修的 bug 的根本原因，直接檢查封裝內容比硬要用畫面自動化更可靠。
 //
 // 用法：node e2e/smoke-packaged.mjs <exe路徑1> [<exe路徑2> ...]
 import { listPackage } from "@electron/asar";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -61,6 +62,34 @@ function findAsar(root) {
     }
   }
   return null;
+}
+
+/** 找得到就回傳可用的 7-Zip 執行檔路徑；GitHub 的 windows-latest 映像已預先安裝好。 */
+function findSevenZip() {
+  const candidates = ["7z", "C:\\Program Files\\7-Zip\\7z.exe", "C:\\Program Files (x86)\\7-Zip\\7z.exe"];
+  for (const candidate of candidates) {
+    const result = spawnSync(candidate, ["i"], { stdio: "ignore", shell: true });
+    if (!result.error && result.status !== null) return candidate;
+  }
+  return null;
+}
+
+/** 用 7-Zip 讀取一個檔案（NSIS 自解壓縮 exe、zip 等 7-Zip 看得懂的格式）內部的檔案清單，不需要真的執行它。 */
+function listArchive(sevenZip, archivePath) {
+  const result = spawnSync(sevenZip, ["l", "-slt", archivePath], { encoding: "utf8", maxBuffer: 1024 * 1024 * 64, shell: true });
+  if (result.status !== 0) throw new Error(`7-Zip 列出封裝內容失敗（${archivePath}）：${result.stderr || result.stdout}`);
+  const paths = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const m = line.match(/^Path = (.+)$/);
+    if (m) paths.push(m[1]);
+  }
+  return paths;
+}
+
+/** 用 7-Zip 從封裝內容中解出單一檔案到指定資料夾。 */
+function extractOne(sevenZip, archivePath, innerPath, outDir) {
+  const result = spawnSync(sevenZip, ["e", archivePath, `-o${outDir}`, innerPath, "-r", "-y"], { encoding: "utf8", shell: true });
+  if (result.status !== 0) throw new Error(`7-Zip 解壓縮失敗（${archivePath} ▸ ${innerPath}）：${result.stderr || result.stdout}`);
 }
 
 /** win-unpacked 的 PDFEditor.exe：用 playwright-core 直接連上去做完整的畫面自動化。 */
@@ -142,10 +171,23 @@ async function smokeTestPortableExe(exePath, samplePdf, work) {
     assert.ok(!/Cannot find module/i.test(output), `輸出中出現缺少模組的錯誤：\n${output}`);
     console.log("  ✓ 免安裝版啟動後持續執行中，沒有當掉或缺模組的錯誤");
 
-    const asarPath = findAsar(extractDir);
-    assert.ok(asarPath, `應該能在解壓縮目錄（${extractDir}）中找到 app.asar`);
-    assertExceljsPackaged(asarPath);
-    console.log(`  ✓ 解壓縮後的 app.asar（${asarPath}）內確認有 node_modules/exceljs`);
+    // 免安裝版實際解壓縮到哪個資料夾並不固定（PORTABLE_EXECUTABLE_DIR 不保證生效），
+    // 改用 7-Zip 直接讀取這個 NSIS 自解壓縮 exe 本身的封裝內容（不需要真的執行、也不受
+    // 執行階段解壓縮位置影響），找出裡面的 app.asar 再做同樣的靜態檢查。
+    const sevenZip = findSevenZip();
+    if (!sevenZip) {
+      console.warn("  ! 找不到 7-Zip，略過免安裝版封裝內容的靜態檢查（啟動存活檢查已通過）");
+    } else {
+      const entries = listArchive(sevenZip, exePath);
+      const asarEntry = entries.find((p) => /(^|[/\\])app\.asar$/.test(p));
+      assert.ok(asarEntry, `在免安裝版封裝內容中找不到 app.asar：\n${entries.join("\n")}`);
+      const outDir = join(work, "extracted-static");
+      extractOne(sevenZip, exePath, asarEntry, outDir);
+      const extractedAsar = findAsar(outDir);
+      assert.ok(extractedAsar, `應能從封裝內容解出 app.asar（${asarEntry}）`);
+      assertExceljsPackaged(extractedAsar);
+      console.log(`  ✓ 免安裝版封裝內容（${asarEntry}）內確認有 node_modules/exceljs`);
+    }
   } finally {
     if (!exited) {
       // Windows 下 portable 外殼會再啟動一個子程序，直接殺掉外殼程序本身不夠，需要連同整個程序樹一起結束。
