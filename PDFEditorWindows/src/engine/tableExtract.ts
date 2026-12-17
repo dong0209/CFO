@@ -136,6 +136,50 @@ export function splitColumn(columnBoundaries: number[], index: number): number[]
   return next;
 }
 
+/** 儲存格手動修改記錄：key 為 `${列}:${欄}`，value 為使用者輸入的文字。 */
+export type EditedCells = Map<string, string>;
+
+/**
+ * 合併欄位（第 17 點）：合併或分割欄位會依新的分隔線從原始文字重新判讀整個表格，若不特別處理，
+ * 使用者先前手動修改過的儲存格內容會被蓋掉、回復成重新判讀的結果。這裡把修改記錄依合併規則換算成
+ * 合併後的欄位索引，套用時再蓋回重新判讀出的格子，使用者的修改才不會遺失。
+ * 合併 index 與 index+1 兩欄：兩邊都改過時依序接起來（與 mergeRows 合併儲存格文字的方式一致）。
+ */
+export function remapEditsForMergeColumns(edits: EditedCells, index: number): EditedCells {
+  const next: EditedCells = new Map();
+  const merging = new Map<number, [string | undefined, string | undefined]>();
+  for (const [key, value] of edits) {
+    const [r, c] = key.split(":").map(Number);
+    if (c === index || c === index + 1) {
+      const pair = merging.get(r) ?? [undefined, undefined];
+      pair[c === index ? 0 : 1] = value;
+      merging.set(r, pair);
+    } else {
+      next.set(c > index + 1 ? `${r}:${c - 1}` : key, value);
+    }
+  }
+  for (const [r, [left, right]] of merging) {
+    const joined = [left, right].filter((v) => v !== undefined && v !== "").join(" ");
+    if (joined) next.set(`${r}:${index}`, joined);
+  }
+  return next;
+}
+
+/**
+ * 分割欄位（第 17 點）：被分割的那一欄本身，修改過的文字無法判斷該歸到分割後的哪一半，不帶過去
+ * （分割後那兩欄會是重新判讀的結果，使用者可以再手動調整）；其餘欄位的修改記錄保留，欄位索引依
+ * 新插入的分隔線往後移一位。
+ */
+export function remapEditsForSplitColumn(edits: EditedCells, index: number): EditedCells {
+  const next: EditedCells = new Map();
+  for (const [key, value] of edits) {
+    const [r, c] = key.split(":").map(Number);
+    if (c === index) continue;
+    next.set(c > index ? `${r}:${c + 1}` : key, value);
+  }
+  return next;
+}
+
 /** 合併兩個相鄰列（把下一列的每欄文字接到這一列後面）。 */
 export function mergeRows(grid: string[][], index: number): string[][] {
   if (index < 0 || index + 1 >= grid.length) return grid;

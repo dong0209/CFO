@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildCsv, buildGrid, classifyCellText, concatGrids, detectColumnBoundaries, mergeColumns, mergeRows, splitColumn } from "../src/engine/tableExtract";
+import {
+  buildCsv, buildGrid, classifyCellText, concatGrids, detectColumnBoundaries, type EditedCells, mergeColumns, mergeRows, remapEditsForMergeColumns,
+  remapEditsForSplitColumn, splitColumn,
+} from "../src/engine/tableExtract";
 import type { TableLine } from "../src/engine/types";
 
 describe("儲存格判讀", () => {
@@ -63,6 +66,39 @@ describe("表格欄位偵測與格線組裝", () => {
     expect(merged).toEqual([0, 50, 150, 200]);
     const split = splitColumn(merged, 1);
     expect(split).toHaveLength(boundaries.length);
+  });
+
+  it("合併欄位：手動修改過的儲存格要換算到合併後的欄位索引保留下來，不會被重新判讀蓋掉（第 17 點）", () => {
+    const edits: EditedCells = new Map([
+      ["0:0", "未受影響的欄"],
+      ["0:1", "手動改過-左"],
+      ["0:2", "手動改過-右"],
+      ["0:3", "原本在右邊的欄"],
+    ]);
+    const remapped = remapEditsForMergeColumns(edits, 1); // 合併第 2、3 欄（index 1、2）
+    expect(remapped.get("0:0")).toBe("未受影響的欄");
+    expect(remapped.get("0:1")).toBe("手動改過-左 手動改過-右"); // 兩邊都改過時依序接起來
+    expect(remapped.get("0:2")).toBe("原本在右邊的欄"); // 欄位索引往前移一位
+    expect(remapped.size).toBe(3);
+  });
+
+  it("合併欄位：只有一邊改過時，直接保留那一邊的修改內容", () => {
+    const edits: EditedCells = new Map([["2:1", "只改了左欄"]]);
+    const remapped = remapEditsForMergeColumns(edits, 1);
+    expect(remapped.get("2:1")).toBe("只改了左欄");
+  });
+
+  it("分割欄位：被分割的那一欄的修改內容無法判斷歸屬，不帶過去；其餘欄位的修改記錄保留並往後移一位（第 17 點）", () => {
+    const edits: EditedCells = new Map([
+      ["0:0", "不受影響"],
+      ["0:1", "被分割的這欄原本的修改"],
+      ["0:2", "原本在右邊的欄"],
+    ]);
+    const remapped = remapEditsForSplitColumn(edits, 1);
+    expect(remapped.get("0:0")).toBe("不受影響");
+    expect(remapped.has("0:1")).toBe(false); // 分割點本身的舊修改不帶過去
+    expect(remapped.get("0:3")).toBe("原本在右邊的欄"); // 欄位索引往後移一位
+    expect(remapped.size).toBe(2);
   });
 
   it("合併兩列：文字接在一起", () => {

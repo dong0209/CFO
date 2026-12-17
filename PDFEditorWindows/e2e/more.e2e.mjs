@@ -588,6 +588,37 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
+  step("表格擷取成 Excel：手動改過的儲存格，合併或分割欄之後要保留使用者的修改（第 17 點）");
+  await menu("table-extract");
+  await page.locator(".dialog").waitFor();
+  await page.locator(".dialog .primary", { hasText: "開始掃描" }).click();
+  await page.waitForSelector(".table-extract-grid", { timeout: 10000 });
+  {
+    // 欄位順序：Name(0) Amount(1) Date(2)；手動修正第 2 列（Alice）的姓名與金額兩個儲存格。
+    const inputs = page.locator(".table-extract-grid tbody tr").nth(1).locator("input");
+    await inputs.nth(0).fill("ALICE-已手動修正");
+    await inputs.nth(1).fill("999-已手動修正");
+
+    // 合併 Name／Amount 兩欄：兩邊都手動改過，合併後應該把兩個修改接在一起，不會被重新判讀的結果蓋掉。
+    await page.locator(".table-extract-grid thead th").nth(1).locator("button", { hasText: "⇤⇥" }).click();
+    await page.waitForTimeout(300);
+    const mergedCell = await page.locator(".table-extract-grid tbody tr").nth(1).locator("input").nth(0).inputValue();
+    assert.ok(mergedCell.includes("ALICE-已手動修正") && mergedCell.includes("999-已手動修正"), `合併欄位後應保留兩邊的手動修改：${mergedCell}`);
+    // 沒有被手動改過的列（Bob）應該正常重新判讀、合併成一欄文字
+    const otherRow = await page.locator(".table-extract-grid tbody tr").nth(2).locator("input").nth(0).inputValue();
+    assert.ok(otherRow.includes("Bob") && otherRow.includes("(500)"), `未手動修改的列合併欄位後應正常顯示合併後的內容：${otherRow}`);
+
+    // 分割剛剛合併出來的欄（會變回原本判讀的樣子，無法判斷怎麼分，可接受），但其餘欄位（Date）的既有修改仍要保留。
+    const dateInputs = page.locator(".table-extract-grid tbody tr").nth(2).locator("input");
+    await dateInputs.nth(1).fill("日期欄-已手動修正");
+    await page.locator(".table-extract-grid thead th").nth(1).locator("button", { hasText: "✂" }).click();
+    await page.waitForTimeout(300);
+    const dateAfterSplit = await page.locator(".table-extract-grid tbody tr").nth(2).locator("input").nth(2).inputValue();
+    assert.equal(dateAfterSplit, "日期欄-已手動修正", `分割其他欄位時，不相關欄位的手動修改應該保留：${dateAfterSplit}`);
+  }
+  await page.locator(".dialog .dialog-buttons button", { hasText: "取消" }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
   step("表格擷取成 Excel：在頁面上用滑鼠框選範圍（只選 Name／Amount 兩欄，排除 Date 欄）");
   await menu("table-extract");
   await page.locator(".dialog").waitFor();

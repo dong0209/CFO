@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  buildConfidenceGrid, buildCsv, buildGrid, classifyGrid, concatGrids, concatParallel, detectColumnBoundaries, mergeColumns, mergeRows, splitColumn,
+  buildConfidenceGrid, buildCsv, buildGrid, classifyGrid, concatGrids, concatParallel, detectColumnBoundaries, type EditedCells, mergeColumns, mergeRows,
+  remapEditsForMergeColumns, remapEditsForSplitColumn, splitColumn,
 } from "../../engine/tableExtract";
 import type { Rect, TableCellValue, TableLine } from "../../engine/types";
 import { api } from "../../lib/api";
@@ -25,15 +26,22 @@ export function TableExtractDialog({ tab, done }: { tab: DocTab; done: Done }) {
   const [columnBoundaries, setColumnBoundaries] = useState<number[]>([]);
   const [grid, setGrid] = useState<string[][] | null>(null);
   const [confidenceGrid, setConfidenceGrid] = useState<boolean[][]>([]);
+  // 使用者手動修改過的儲存格；合併／分割欄位時會依新的欄位結構換算位置重新蓋回去，避免被重新判讀的結果蓋掉（第 17 點）。
+  const [editedCells, setEditedCells] = useState<EditedCells>(new Map());
 
   const pages = mode === "region" ? [regionPage] : mode === "range" ? rangePages : [tab.currentPage];
   const effectiveRect = mode === "region" ? rect : null;
   const ready = pages.length > 0 && (mode !== "region" || !!rect);
 
-  const recompute = (lines: TableLine[][], boundaries: number[]) => {
+  const recompute = (lines: TableLine[][], boundaries: number[], edits: EditedCells = new Map()) => {
     const grids = lines.map((pageLines) => buildGrid(pageLines, boundaries));
     const confGrids = lines.map((pageLines) => buildConfidenceGrid(pageLines, boundaries));
-    setGrid(concatGrids(grids, removeRepeatedHeader));
+    const nextGrid = concatGrids(grids, removeRepeatedHeader);
+    for (const [key, value] of edits) {
+      const [r, c] = key.split(":").map(Number);
+      if (nextGrid[r] && c >= 0 && c < nextGrid[r].length) nextGrid[r][c] = value;
+    }
+    setGrid(nextGrid);
     setConfidenceGrid(concatParallel(confGrids, grids, removeRepeatedHeader));
   };
 
@@ -51,6 +59,7 @@ export function TableExtractDialog({ tab, done }: { tab: DocTab; done: Done }) {
       setPerPage({ pages, lines, scannedPages });
       const boundaries = detectColumnBoundaries(lines.flat(), effectiveRect);
       setColumnBoundaries(boundaries);
+      setEditedCells(new Map());
       recompute(lines, boundaries);
     } finally {
       setScanning(false);
@@ -63,10 +72,22 @@ export function TableExtractDialog({ tab, done }: { tab: DocTab; done: Done }) {
     await scan();
   };
 
-  const rebuildFromBoundaries = (boundaries: number[]) => {
+  const mergeColumnAt = (index: number) => {
     if (!perPage) return;
+    const nextEdits = remapEditsForMergeColumns(editedCells, index);
+    const boundaries = mergeColumns(columnBoundaries, index);
+    setEditedCells(nextEdits);
     setColumnBoundaries(boundaries);
-    recompute(perPage.lines, boundaries);
+    recompute(perPage.lines, boundaries, nextEdits);
+  };
+
+  const splitColumnAt = (index: number) => {
+    if (!perPage) return;
+    const nextEdits = remapEditsForSplitColumn(editedCells, index);
+    const boundaries = splitColumn(columnBoundaries, index);
+    setEditedCells(nextEdits);
+    setColumnBoundaries(boundaries);
+    recompute(perPage.lines, boundaries, nextEdits);
   };
 
   const columnCount = Math.max(0, columnBoundaries.length - 1);
@@ -77,6 +98,7 @@ export function TableExtractDialog({ tab, done }: { tab: DocTab; done: Done }) {
     const next = grid.map((row) => [...row]);
     next[r][c] = text;
     setGrid(next);
+    setEditedCells((prev) => new Map(prev).set(`${r}:${c}`, text));
   };
 
   const exportTo = async (format: "xlsx" | "csv") => {
@@ -149,8 +171,8 @@ export function TableExtractDialog({ tab, done }: { tab: DocTab; done: Done }) {
                   {Array.from({ length: columnCount }, (_, c) => (
                     <th key={c}>
                       <div className="row">
-                        <button title="與右欄合併" disabled={c >= columnCount - 1} onClick={() => rebuildFromBoundaries(mergeColumns(columnBoundaries, c))}>⇤⇥</button>
-                        <button title="在此分割成兩欄" onClick={() => rebuildFromBoundaries(splitColumn(columnBoundaries, c))}>✂</button>
+                        <button title="與右欄合併" disabled={c >= columnCount - 1} onClick={() => mergeColumnAt(c)}>⇤⇥</button>
+                        <button title="在此分割成兩欄" onClick={() => splitColumnAt(c)}>✂</button>
                       </div>
                     </th>
                   ))}
