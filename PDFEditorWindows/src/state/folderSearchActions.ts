@@ -79,10 +79,16 @@ export async function buildFolderIndex(
       id = opened.id;
       const info = await engine.info(id);
 
+      let midFileCancelled = false;
       if (plan.full) {
         const pages: IndexedPage[] = [];
         const scannedPages: number[] = [];
         for (let page = 0; page < info.pageCount; page++) {
+          // 單一檔案可能有很多頁需要 OCR，逐頁檢查取消旗標，不等整個檔案跑完才停止。
+          if (cancelRequested) {
+            midFileCancelled = true;
+            break;
+          }
           const hasText = await engine.hasText(id, page);
           if (hasText) {
             pages.push({ page, text: await engine.pageText(id, page), source: "text" });
@@ -94,18 +100,28 @@ export async function buildFolderIndex(
             scannedPages.push(page);
           }
         }
-        index.files[stat.path] = { mtimeMs: stat.mtimeMs, size: stat.size, pages, scannedPages };
+        if (!midFileCancelled) index.files[stat.path] = { mtimeMs: stat.mtimeMs, size: stat.size, pages, scannedPages };
       } else {
         // 檔案本身沒變，只是這次才勾選 OCR：只補做還沒處理過的掃描頁。
         const existing = index.files[stat.path];
+        const donePages: IndexedPage[] = [];
         const remainingScanned: number[] = [];
         for (const page of plan.ocrPages) {
+          if (cancelRequested) {
+            midFileCancelled = true;
+            remainingScanned.push(page);
+            continue;
+          }
           const { targets } = await ocrPages(id, [page], ocrLanguage, true);
-          if (targets.length) existing.pages.push({ page, text: await engine.pageText(id, page), source: "ocr" });
+          if (targets.length) donePages.push({ page, text: await engine.pageText(id, page), source: "ocr" });
           else remainingScanned.push(page);
         }
-        existing.pages.sort((a, b) => a.page - b.page);
+        existing.pages = [...existing.pages, ...donePages].sort((a, b) => a.page - b.page);
         existing.scannedPages = remainingScanned;
+      }
+      if (midFileCancelled) {
+        cancelled = true;
+        break;
       }
     } catch {
       // 無法開啟的檔案（例如改成有密碼、或檔案毀損）略過，並清掉舊的索引內容，避免搜到過期文字。
