@@ -214,7 +214,7 @@ export interface RedactionRuleDef {
   pattern?: string;
 }
 
-export type RedactionMatchSource = "text" | "annotation" | "widget" | "bookmark" | "metadata" | "image";
+export type RedactionMatchSource = "text" | "annotation" | "widget" | "bookmark" | "metadata" | "image" | "xmp";
 
 export interface RedactionMatch {
   id: string;

@@ -15,6 +15,7 @@ const SOURCE_LABELS: Record<RedactionMatch["source"], string> = {
   bookmark: "書籤",
   metadata: "文件內容",
   image: "圖片（OCR 辨識）",
+  xmp: "文件 XMP 中繼資料",
 };
 
 /** 描述一個檔案裡有哪些頁是掃描檔、尚未檢查；用實際頁數分清是「全部」還是「部分」頁面。 */

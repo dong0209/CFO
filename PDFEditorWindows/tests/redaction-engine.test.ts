@@ -213,6 +213,41 @@ describe("依規則批次塗黑：套用", () => {
     expect(engine.metadata(id).subject).toBe("");
   });
 
+  it("套用後 XMP 中繼資料封包裡殘留的命中字樣也會一併清掉（修正：只清 Info 欄位時 XMP 仍留著原文）", () => {
+    const doc = new mupdf.PDFDocument();
+    doc.insertPage(0, doc.addPage([0, 0, 595, 842], 0, {}, ""));
+    const xmp = [
+      '<?xpacket begin="" id="w"?>',
+      '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">',
+      '<rdf:Description><dc:title>機密專案 A001</dc:title><dc:description>身分證字號 A123456789</dc:description></rdf:Description>',
+      "</rdf:RDF></x:xmpmeta>",
+      '<?xpacket end="w"?>',
+    ].join("\n");
+    const stream = doc.addStream(new TextEncoder().encode(xmp), { Type: doc.newName("Metadata"), Subtype: doc.newName("XML") });
+    doc.getTrailer().get("Root").put("Metadata", stream);
+    const { id } = engine.open(doc.saveToBuffer("").asUint8Array().slice());
+
+    const before = engine.findRedactionMatches(id, [kwRule, idRule]);
+    const xmpMatchesBefore = before.matches.filter((m) => m.source === "xmp");
+    expect(xmpMatchesBefore.map((m) => m.text).sort()).toEqual(["A123456789", "機密"]);
+
+    engine.applyRedactionMatches(id, before.matches);
+
+    const after = engine.findRedactionMatches(id, [kwRule, idRule]);
+    expect(after.matches.filter((m) => m.source === "xmp")).toHaveLength(0);
+
+    // 真的改到原始串流內容，而不是只在記憶體內的掃描結果裡消失
+    const saved = engine.open(engine.save(id)).id;
+    const resaved = engine.save(saved);
+    const reopened = mupdf.Document.openDocument(resaved, "application/pdf").asPDF()!;
+    const metaStream = reopened.getTrailer().get("Root").get("Metadata");
+    const xmlAfter = new TextDecoder("utf-8").decode(metaStream.readStream().asUint8Array());
+    expect(xmlAfter).not.toContain("機密");
+    expect(xmlAfter).not.toContain("A123456789");
+    // 其餘 XML 結構應維持完整，不是整段被清空
+    expect(xmlAfter).toContain("<dc:title>");
+  });
+
   it("可以復原（journal undo）", () => {
     const { id } = engine.open(bodyTextPdf(["統編 04595257"]));
     const { matches } = engine.findRedactionMatches(id, [bizRule]);

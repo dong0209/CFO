@@ -2321,7 +2321,30 @@ export class PdfEngine {
         });
       }
     }
+    // 文件內容（Info 字典）清空後，很多 PDF 產生器會另外內嵌一份 XMP 中繼資料封包（/Root/Metadata），
+    // 常常重複同樣的標題／作者／關鍵字，甚至夾帶其他自訂欄位；只清 Info 欄位不會動到這裡，
+    // 實測過套用後標題與統編字樣仍留在 XMP 封包原文中，因此另外掃描一次。
+    const xmpText = this.xmpText(doc);
+    if (xmpText) {
+      for (const m of scanText(xmpText, rules)) {
+        matches.push({
+          id: `x-${m.start}`, ruleId: m.ruleId, ruleLabel: m.ruleLabel, source: "xmp",
+          page: null, text: m.text, context: "文件 XMP 中繼資料", rect: null, refId: null, bookmarkPath: null, metadataField: null,
+        });
+      }
+    }
     return { matches, scannedPages, pageCount, imagePages };
+  }
+
+  /** 文件的 XMP 中繼資料封包（/Root/Metadata）解碼成文字；沒有這個串流時回傳 null。 */
+  private xmpText(doc: mupdf.PDFDocument): string | null {
+    const meta = doc.getTrailer().get("Root").get("Metadata");
+    if (!meta.isStream()) return null;
+    try {
+      return new TextDecoder("utf-8").decode(meta.readStream().asUint8Array());
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -2387,6 +2410,7 @@ export class PdfEngine {
   applyRedactionMatches(id: number, matches: RedactionMatch[]): number {
     return this.op(id, "依規則塗黑", (doc) => {
       let applied = 0;
+      const xmpTexts = new Set<string>();
       const textByPage = new Map<number, Rect[]>();
       for (const m of matches) {
         if ((m.source === "text" || m.source === "image") && m.page !== null && m.rect) {
@@ -2441,10 +2465,23 @@ export class PdfEngine {
         } else if (m.source === "metadata" && m.metadataField) {
           doc.setMetaData(METADATA_KEY_MAP[m.metadataField], "");
           applied++;
+        } else if (m.source === "xmp") {
+          xmpTexts.add(m.text);
+          applied++;
         }
       }
+      if (xmpTexts.size) this.stripXmpText(doc, xmpTexts);
       return applied;
     });
+  }
+
+  /** 從 XMP 中繼資料封包的原文中移除指定的命中字串（逐字串整段取代為空字串），並寫回串流。 */
+  private stripXmpText(doc: mupdf.PDFDocument, texts: Set<string>): void {
+    const meta = doc.getTrailer().get("Root").get("Metadata");
+    if (!meta.isStream()) return;
+    let text = new TextDecoder("utf-8").decode(meta.readStream().asUint8Array());
+    for (const t of texts) text = text.split(t).join("");
+    meta.writeStream(new TextEncoder().encode(text));
   }
 
   /** 擷取頁面中的圖片（解碼後以 PNG 或 JPEG 回傳）；相同的圖片只回傳一次。 */
