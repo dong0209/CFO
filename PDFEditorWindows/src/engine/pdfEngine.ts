@@ -112,8 +112,16 @@ export class PdfEngine {
   // MARK: - 開啟與建立
 
   open(data: Uint8Array): OpenResult {
-    const doc = mupdf.Document.openDocument(data, "application/pdf").asPDF();
-    if (!doc) throw new Error("不是有效的 PDF 檔案");
+    // mupdf 剖析壞檔（例如缺頁表、xref 或 trailer 損毀）時會直接丟出英文技術訊息（例如
+    // "no objects found"），不是看得懂的中文說明；這裡統一接住並換成固定的中文訊息，
+    // 不嘗試依訊息內容猜測細節（原始錯誤種類很多，逐一比對文字並不可靠）。
+    let doc: mupdf.PDFDocument | null;
+    try {
+      doc = mupdf.Document.openDocument(data, "application/pdf").asPDF();
+    } catch {
+      throw new Error("檔案已損壞或不是有效的 PDF 檔案，無法開啟");
+    }
+    if (!doc) throw new Error("檔案已損壞或不是有效的 PDF 檔案，無法開啟");
     const id = this.register(doc, data);
     return { id, needsPassword: doc.needsPassword() };
   }

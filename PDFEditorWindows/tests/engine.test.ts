@@ -22,6 +22,11 @@ describe("開啟與資訊", () => {
     expect(texts(engine, id)).toEqual(["Page 1", "Page 2", "Page 3"]);
   });
 
+  it("開啟壞檔時丟出固定的中文訊息，不會讓 mupdf 的英文技術訊息（例如 no objects found）外洩（修正 (f) 點）", () => {
+    const corrupt = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10, 1, 2, 3, 4, 5]);
+    expect(() => engine.open(corrupt)).toThrowError("檔案已損壞或不是有效的 PDF 檔案，無法開啟");
+  });
+
   it("渲染頁面為 RGBA", () => {
     const { id } = engine.open(makePdf(1, [100, 200]));
     const result = engine.render(id, 0, 2);

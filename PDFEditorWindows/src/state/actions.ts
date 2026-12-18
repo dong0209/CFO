@@ -569,11 +569,17 @@ export interface BatchRedactionFileScan {
   error: string | null;
 }
 
-/** 看不懂的技術性錯誤（例如 mupdf 的英文訊息）轉成使用者看得懂的中文說明。 */
-function friendlyOpenError(error: unknown): string {
+/**
+ * 看不懂的技術性錯誤（例如作業系統找不到檔案的英文訊息）轉成使用者看得懂的中文說明。
+ * engine.open() 本身遇到壞檔（mupdf 剖析失敗，例如缺頁表、xref 損毀）時已經會丟出固定的
+ * 中文訊息（見 pdfEngine.ts 的 open()），這裡直接沿用；只有不認得的訊息才用通用的中文說明
+ * 包住，絕不會把英文技術訊息原樣顯示給使用者看。
+ */
+export function friendlyOpenError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  if (/password/i.test(message)) return "需要密碼，已略過";
-  return `檔案損壞或無法開啟，已略過（${message}）`;
+  if (/password|需要密碼/i.test(message)) return "需要密碼，已略過";
+  if (/^[\x00-\x7f]*$/.test(message)) return "檔案損壞或無法開啟，已略過";
+  return `${message}，已略過`;
 }
 
 /**
@@ -671,7 +677,7 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
           }
           await engine.close(probe.id).catch(() => {});
         } catch (error) {
-          problems.push(`${name}：${error instanceof Error ? error.message : String(error)}`);
+          problems.push(`${name}：${friendlyOpenError(error)}`);
         }
       }
     } finally {
@@ -818,7 +824,7 @@ export async function runBatch(files: string[], outputRoot: string, op: BatchOp)
         ok++;
       } catch (error) {
         failed++;
-        problems.push(`${name}：${error instanceof Error ? error.message : String(error)}`);
+        problems.push(`${name}：${friendlyOpenError(error)}`);
       } finally {
         if (engineId !== null) await engine.close(engineId).catch(() => {});
       }

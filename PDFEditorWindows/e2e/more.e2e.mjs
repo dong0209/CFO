@@ -850,6 +850,14 @@ try {
     const image = scanDoc.addImage(new mupdf.Image(pixmap));
     scanDoc.insertPage(0, scanDoc.addPage([0, 0, 595, 842], 0, { XObject: { Im0: image } }, "q 595 0 0 842 0 0 cm /Im0 Do Q"));
     writeFileSync(join(redactBatchDir, "純掃描檔.pdf"), scanDoc.saveToBuffer("").asUint8Array());
+
+    // 部分掃描檔：2 頁中只有 1 頁是掃描檔，用來驗證「第 N 頁是掃描檔」不會變成「第 N M 頁」（修正 (f) 點）
+    const mixedDoc = new mupdf.PDFDocument();
+    const mixedFont = mixedDoc.addSimpleFont(new mupdf.Font("Helvetica"));
+    mixedDoc.insertPage(-1, mixedDoc.addPage([0, 0, 595, 842], 0, { Font: { F1: mixedFont } }, "BT /F1 14 Tf 72 700 Td (Normal text page, no match) Tj ET"));
+    const mixedImage = mixedDoc.addImage(new mupdf.Image(pixmap));
+    mixedDoc.insertPage(-1, mixedDoc.addPage([0, 0, 595, 842], 0, { XObject: { Im0: mixedImage } }, "q 595 0 0 842 0 0 cm /Im0 Do Q"));
+    writeFileSync(join(redactBatchDir, "部分掃描檔.pdf"), mixedDoc.saveToBuffer("").asUint8Array());
   }
   await app.evaluate(({ dialog }, d) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] }); }, redactBatchDir);
   await menu("batch");
@@ -865,6 +873,10 @@ try {
   const reviewText = await page.locator(".dialog").textContent();
   assert.ok(/純掃描檔/.test(reviewText) && /第 1 頁/.test(reviewText), `確認畫面應列出純掃描檔尚未檢查的頁面：${reviewText}`);
   assert.ok(/04595257/.test(reviewText), `確認畫面應列出命中內容：${reviewText}`);
+  // 修正 (f) 點：2 頁中只有第 2 頁是掃描檔時，應顯示「第 2 頁是掃描檔」，不會變成「第 2 1 頁」
+  // （先前的程式碼在頁碼清單後面多接了一次頁數，部分掃描時會把頁碼與頁數黏在一起）
+  assert.ok(/部分掃描檔[\s\S]*?第 2 頁是掃描檔/.test(reviewText), `應顯示「第 2 頁是掃描檔」，不應出現「第 2 1 頁」：${reviewText}`);
+  assert.ok(!/第 2 1 頁/.test(reviewText), `不應出現「第 2 1 頁」這種把頁碼與頁數黏在一起的排版：${reviewText}`);
   await page.locator(".dialog .primary", { hasText: /套用選取的/ }).click();
   await page.locator('.dialog:has-text("批次處理結果")').waitFor({ timeout: 30000 });
   const redactResultText = await page.locator(".dialog").textContent();

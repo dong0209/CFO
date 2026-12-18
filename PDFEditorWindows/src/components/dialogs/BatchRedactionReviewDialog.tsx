@@ -21,8 +21,8 @@ const SOURCE_LABELS: Record<RedactionMatch["source"], string> = {
 /** 描述一個檔案裡有哪些頁是掃描檔、尚未檢查；用實際頁數分清是「全部」還是「部分」頁面。 */
 function scannedPagesLine(f: BatchRedactionFileScan): string {
   const allScanned = f.pageCount > 0 && f.scannedPages.length === f.pageCount;
-  const where = allScanned ? "全部" : `第 ${f.scannedPages.map((p) => p + 1).join("、")}`;
-  return `${f.name}：${where} ${f.scannedPages.length} 頁是掃描檔（共 ${f.pageCount} 頁）`;
+  if (allScanned) return `${f.name}：全部 ${f.pageCount} 頁是掃描檔`;
+  return `${f.name}：第 ${f.scannedPages.map((p) => p + 1).join("、")} 頁是掃描檔（共 ${f.pageCount} 頁）`;
 }
 
 function imagePagesLine(f: BatchRedactionFileScan): string {
