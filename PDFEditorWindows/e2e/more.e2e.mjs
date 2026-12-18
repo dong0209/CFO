@@ -158,10 +158,13 @@ try {
   }
 
   step("檢查更新（第 11 項）：只比對版號，不自動下載或安裝，有新版時提供發行頁網址");
-  await app.evaluate(({ shell }) => {
+  // 1.4.1 起主程序改用 Electron 的 net.fetch（Windows 系統憑證庫與系統代理）而不是 Node 內建的
+  // fetch，所以要換掉 net.fetch 本身（與換掉 dialog.showSaveDialog 等既有作法一致），換掉
+  // globalThis.fetch 不會生效、會真的連線出去。
+  await app.evaluate(({ net, shell }) => {
     globalThis.__openedUrls = [];
     shell.openExternal = async (url) => { globalThis.__openedUrls.push(url); };
-    globalThis.fetch = async () => ({ status: 200, ok: true, json: async () => ({ tag_name: "v99.0.0", html_url: "https://example.invalid/releases/v99.0.0" }) });
+    net.fetch = async () => ({ status: 200, ok: true, json: async () => ({ tag_name: "v99.0.0", html_url: "https://example.invalid/releases/v99.0.0" }) });
   });
   await menu("about");
   await page.locator(".dialog", { hasText: "關於 PDF 編輯器" }).waitFor({ timeout: 5000 });
@@ -174,13 +177,30 @@ try {
   await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
   step("檢查更新：沒有新版本時顯示已是最新版本，不會誤報有更新");
-  await app.evaluate(() => {
-    globalThis.fetch = async () => ({ status: 404, ok: false, json: async () => ({}) });
+  await app.evaluate(({ net }) => {
+    net.fetch = async () => ({ status: 404, ok: false, json: async () => ({}) });
   });
   await menu("about");
   await page.locator(".dialog", { hasText: "關於 PDF 編輯器" }).waitFor({ timeout: 5000 });
   await page.locator(".dialog button", { hasText: "檢查更新" }).click();
   await page.waitForFunction(() => document.querySelector(".dialog")?.textContent?.includes("目前已是最新版本"), null, { timeout: 10000 });
+  await page.locator(".dialog button", { hasText: /^取消$/ }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
+  step("檢查更新：連不上時（例如憑證問題）顯示白話說明與手動查看網址，不假裝已確認是最新版本");
+  await app.evaluate(({ net }) => {
+    net.fetch = async () => {
+      throw Object.assign(new Error("net::ERR_CERT_AUTHORITY_INVALID"), { code: "ERR_CERT_AUTHORITY_INVALID" });
+    };
+  });
+  await menu("about");
+  await page.locator(".dialog", { hasText: "關於 PDF 編輯器" }).waitFor({ timeout: 5000 });
+  await page.locator(".dialog button", { hasText: "檢查更新" }).click();
+  await page.waitForFunction(() => document.querySelector(".dialog")?.textContent?.includes("無法安全連線"), null, { timeout: 10000 });
+  const certErrorText = await page.locator(".dialog").textContent();
+  assert.ok(/不會.*關閉憑證檢查/.test(certErrorText), `應明確說明不會關閉憑證檢查：${certErrorText}`);
+  assert.ok(certErrorText.includes("https://github.com/dong0209/CFO"), `應提供手動查看新版本的網址：${certErrorText}`);
+  await page.locator(".dialog button", { hasText: "用瀏覽器開啟" }).waitFor({ timeout: 5000 });
   await page.locator(".dialog button", { hasText: /^取消$/ }).click();
   await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
@@ -919,7 +939,7 @@ try {
   await page.locator(".dialog .field button").nth(1).click();
   await page.locator(".dialog .radio", { hasText: "依規則批次塗黑" }).locator("input").check();
   await page.locator(".dialog .field", { hasText: "關鍵字" }).locator("textarea").fill("99887766");
-  await page.locator(".dialog .check", { hasText: "也用文字辨識（OCR）檢查頁面上的圖片內文字" }).locator("input").check();
+  await page.locator(".dialog .check", { hasText: "也用文字辨識（OCR）檢查" }).locator("input").check();
   await page.locator(".dialog .primary", { hasText: "開始處理" }).click();
   // 掃描階段會先跑文字掃描，再對有圖片的頁面做 OCR，兩段都用全域進度條顯示，給足時間等候辨識完成。
   await page.locator(".dialog").filter({ hasText: "依規則批次塗黑" }).waitFor({ timeout: 120000 });
