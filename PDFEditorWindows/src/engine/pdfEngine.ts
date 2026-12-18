@@ -942,6 +942,7 @@ export class PdfEngine {
           if (field.defaultValue) obj.put("V", doc.newString(field.defaultValue));
         } else {
           obj.put("FT", doc.newName("Tx"));
+          if (field.multiline) flags |= mupdf.PDFWidget.TX_FIELD_IS_MULTILINE;
           if (field.defaultValue) obj.put("V", doc.newString(field.defaultValue));
         }
         if (flags) obj.put("Ff", flags);

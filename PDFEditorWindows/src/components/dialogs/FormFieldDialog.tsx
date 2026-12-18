@@ -40,6 +40,7 @@ export function FormFieldDialog({ tab, done }: { tab: DocTab; done: Done }) {
   const [fontSize, setFontSize] = useState(12);
   const [tabOrder, setTabOrder] = useState<string>("");
   const [optionsText, setOptionsText] = useState("選項 1\n選項 2");
+  const [multiline, setMultiline] = useState(false);
   const [radioValue, setRadioValue] = useState("Yes");
   const [busy, setBusy] = useState(false);
 
@@ -68,6 +69,7 @@ export function FormFieldDialog({ tab, done }: { tab: DocTab; done: Done }) {
         required,
         fontSize,
         defaultValue: defaultValue.trim() || undefined,
+        multiline: kind === "text" ? multiline : undefined,
         options: kind === "dropdown" ? optionsText.split("\n").map((o) => o.trim()).filter(Boolean) : undefined,
         radioValue: kind === "radio" ? radioValue.trim() || "Yes" : undefined,
         tabOrder: tabOrderNum,
@@ -150,6 +152,11 @@ export function FormFieldDialog({ tab, done }: { tab: DocTab; done: Done }) {
               {kind === "checkbox" && (
                 <label className="check">
                   <input type="checkbox" checked={defaultValue === "Yes"} onChange={(e) => setDefaultValue(e.target.checked ? "Yes" : "")} /> 預設勾選
+                </label>
+              )}
+              {kind === "text" && (
+                <label className="check">
+                  <input type="checkbox" checked={multiline} onChange={(e) => setMultiline(e.target.checked)} /> 允許輸入多行文字
                 </label>
               )}
               {kind === "dropdown" && (

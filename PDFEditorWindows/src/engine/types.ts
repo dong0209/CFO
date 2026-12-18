@@ -414,6 +414,8 @@ export interface FormFieldSpec {
   defaultValue?: string;
   /** dropdown 的選項清單 */
   options?: string[];
+  /** text 專用：是否允許輸入多行文字（PDF 的 Multiline 旗標）；未指定視為單行 */
+  multiline?: boolean;
   /** radio 專用：這一個按鈕自己的值（同一組內每個按鈕不同） */
   radioValue?: string;
   /** Tab 鍵移動焦點的順序，數字越小越先；未指定時依建立順序排在最後 */

@@ -1407,12 +1407,20 @@ try {
   await page.locator(".dialog button.primary", { hasText: "新增欄位" }).click();
   await page.waitForFunction(() => /這一頁已有 5 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
 
+  // 文字欄位可選多行（第 8 點）：勾選「允許輸入多行文字」
+  await drag(toScreen(350, 500), toScreen(520, 540));
+  await page.locator(".dialog select").first().selectOption("text");
+  await page.locator(".dialog .field", { hasText: "欄位名稱" }).locator("input").fill("備註");
+  await page.locator(".dialog label.check", { hasText: "允許輸入多行文字" }).locator("input").check();
+  await page.locator(".dialog button.primary", { hasText: "新增欄位" }).click();
+  await page.waitForFunction(() => /這一頁已有 6 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+
   // 選取「同意條款」核取方塊並刪除
   await page.locator(".form-field-list li button", { hasText: "同意條款" }).click();
   await page.locator(".dialog button", { hasText: "刪除這個欄位" }).click();
   await page.locator(".dialog").last().waitFor();
   await page.locator(".dialog").last().locator(".primary", { hasText: "確定" }).click();
-  await page.waitForFunction(() => /這一頁已有 4 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
+  await page.waitForFunction(() => /這一頁已有 5 個欄位/.test(document.querySelector(".dialog")?.textContent || ""), null, { timeout: 5000 });
 
   // 選取「姓名」文字欄位並搬移／縮放
   await page.locator(".form-field-list li button", { hasText: "姓名" }).click();
@@ -1429,15 +1437,21 @@ try {
     const doc = mupdf.Document.openDocument(readFileSync(formOut), "application/pdf");
     const page0 = doc.loadPage(0);
     const widgets = page0.getWidgets();
-    assert.equal(widgets.length, 4, `應有 4 個表單欄位（文字、下拉選單、2 個選項按鈕）：${widgets.map((w) => w.getName()).join(", ")}`);
+    assert.equal(widgets.length, 5, `應有 5 個表單欄位（文字、下拉選單、2 個選項按鈕、多行文字）：${widgets.map((w) => w.getName()).join(", ")}`);
 
     const nameField = widgets.find((w) => w.getName() === "姓名");
     assert.ok(nameField, "應有「姓名」文字欄位");
     assert.equal(nameField.getFieldType(), "text");
     assert.equal(nameField.getValue(), "王小明");
     assert.ok(nameField.getFieldFlags() & 2, "「姓名」欄位應為必填");
+    assert.ok(!(nameField.getFieldFlags() & 0x1000), "「姓名」沒有勾選多行，不應設定 Multiline 旗標");
     const movedRect = nameField.getRect();
     assert.ok(movedRect[0] > 90 && movedRect[0] < 110, `搬移後矩形應更新：${movedRect}`);
+
+    const noteField = widgets.find((w) => w.getName() === "備註");
+    assert.ok(noteField, "應有「備註」多行文字欄位（第 8 點）");
+    assert.equal(noteField.getFieldType(), "text");
+    assert.ok(noteField.getFieldFlags() & 0x1000, "「備註」已勾選多行，應設定 PDF 的 Multiline 旗標");
 
     const deptField = widgets.find((w) => w.getName() === "部門");
     assert.ok(deptField, "應有「部門」下拉選單");

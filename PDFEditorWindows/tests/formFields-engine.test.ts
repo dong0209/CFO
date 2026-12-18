@@ -46,6 +46,20 @@ describe("建立表單欄位", () => {
     expect(rw[0].getObject().get("AP").get("N").isNull()).toBe(false);
   });
 
+  it("文字欄位可選單行或多行（第 8 點）：multiline 時設定 PDF 的 Multiline 旗標，未設定時維持單行", () => {
+    const { id } = engine.open(makePdf(1));
+    engine.addFormField(id, 0, { kind: "text", name: "單行", rect: [72, 700, 300, 720] });
+    engine.addFormField(id, 0, { kind: "text", name: "多行備註", rect: [72, 600, 300, 680], multiline: true });
+
+    const bytes = engine.save(id);
+    const page = reopenPage(bytes);
+    const widgets = page.getWidgets();
+    const single = widgets.find((w) => w.getName() === "單行")!;
+    const multi = widgets.find((w) => w.getName() === "多行備註")!;
+    expect(single.getFieldFlags() & mupdf.PDFWidget.TX_FIELD_IS_MULTILINE).toBeFalsy();
+    expect(multi.getFieldFlags() & mupdf.PDFWidget.TX_FIELD_IS_MULTILINE).toBeTruthy();
+  });
+
   it("建立核取方塊：預設勾選／未勾選都能正確存檔並讀回", () => {
     const { id } = engine.open(makePdf(1));
     engine.addFormField(id, 0, { kind: "checkbox", name: "同意條款", rect: [72, 700, 90, 718], defaultValue: "Yes" });
