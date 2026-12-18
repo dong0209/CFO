@@ -608,8 +608,10 @@ export async function scanBatchRedactionFiles(
 export async function scanImageTextForRedaction(engineId: number, pages: number[], rules: RedactionRuleDef[]): Promise<RedactionMatch[]> {
   const matches: RedactionMatch[] = [];
   for (const page of pages) {
+    if (batchCancelRequested) break;
     const rects = await engine.imageRectsOnPage(engineId, page);
     for (const rect of rects as Rect[]) {
+      if (batchCancelRequested) break;
       const lines = await recognizeRegion(engineId, page, rect);
       for (const line of lines) {
         for (const m of scanText(line.text, rules)) {
