@@ -454,7 +454,12 @@ export function cancelDocumentDiff() {
  * 重複出現、只有數字不同的頁首／頁尾／頁碼行並排除，不當作差異；關閉後會把這些行一併納入比對。
  * 可呼叫 cancelDocumentDiff() 中止。
  */
-export async function computeDocumentDiff(leftTab: DocTab, rightTab: DocTab, ignoreHeaderFooter = true): Promise<DocumentDiffResult> {
+export async function computeDocumentDiff(
+  leftTab: DocTab,
+  rightTab: DocTab,
+  ignoreHeaderFooter = true,
+  onProgress?: (page: number, pageCount: number) => void,
+): Promise<DocumentDiffResult> {
   diffCancelRequested = false;
   const extractSide = async (tab: DocTab): Promise<{ flat: Array<DiffChar & { page: number }>; scanned: number[] }> => {
     const flat: Array<DiffChar & { page: number }> = [];
@@ -485,7 +490,10 @@ export async function computeDocumentDiff(leftTab: DocTab, rightTab: DocTab, ign
     rightFlat = filterHeaderFooterChars(right.flat, rightExcluded);
   }
 
-  const spans = await diffDocumentChars(leftFlat.map((c) => c.ch), rightFlat.map((c) => c.ch), { isCancelled: () => diffCancelRequested });
+  const spans = await diffDocumentChars(leftFlat.map((c) => c.ch), rightFlat.map((c) => c.ch), {
+    isCancelled: () => diffCancelRequested,
+    onProgress: onProgress ? (done) => onProgress(leftFlat[Math.min(done, leftFlat.length - 1)]?.page ?? 0, leftTab.info.pageCount) : undefined,
+  });
   return { spans, leftFlat, rightFlat, leftScannedPages: left.scanned, rightScannedPages: right.scanned, leftIgnoredHeaderFooterLines, rightIgnoredHeaderFooterLines };
 }
 

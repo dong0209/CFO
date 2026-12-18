@@ -22,6 +22,7 @@ export function Compare() {
   const [diffMode, setDiffMode] = useState(false);
   const [ignoreHeaderFooter, setIgnoreHeaderFooter] = useState(true);
   const [diffLoading, setDiffLoading] = useState(false);
+  const [diffProgress, setDiffProgress] = useState<{ page: number; pageCount: number } | null>(null);
   const [diffResult, setDiffResult] = useState<DocumentDiffResult | null>(null);
   const [activeEntry, setActiveEntry] = useState<number | null>(null);
   const leftRef = useRef<HTMLDivElement>(null);
@@ -60,13 +61,15 @@ export function Compare() {
   const runDiff = async () => {
     if (!left || !right || left.key === right.key) return;
     setDiffLoading(true);
+    setDiffProgress({ page: 0, pageCount: left.info.pageCount });
     try {
-      const result = await computeDocumentDiff(left, right, ignoreHeaderFooter);
+      const result = await computeDocumentDiff(left, right, ignoreHeaderFooter, (page, pageCount) => setDiffProgress({ page, pageCount }));
       setDiffResult(result);
     } catch (e) {
       if (!(e instanceof DiffCancelledError)) await guard("比對失敗", () => Promise.reject(e));
     } finally {
       setDiffLoading(false);
+      setDiffProgress(null);
     }
   };
 
@@ -111,7 +114,7 @@ export function Compare() {
         )}
         {diffMode && (
           <button onClick={runDiff} disabled={diffLoading || !left || !right || left.key === right.key}>
-            {diffLoading ? "比對中…" : "開始比對"}
+            {diffLoading ? `比對中：第 ${Math.min(diffProgress?.page ?? 0, diffProgress?.pageCount ?? 0) + 1}/${diffProgress?.pageCount ?? 0} 頁` : "開始比對"}
           </button>
         )}
         {diffMode && diffLoading && <button onClick={cancelDocumentDiff}>取消</button>}

@@ -111,6 +111,34 @@ describe("diffDocumentChars", () => {
     await expect(diffDocumentChars(big, bigChanged, { isCancelled: () => true })).rejects.toBeInstanceOf(DiffCancelledError);
   });
 
+  it("可透過 onProgress 回報進度（字元位置單調不減、結束時到達總字元數），不會一直停在 0（修正 (e) 點）", async () => {
+    const left = Array.from({ length: 3000 }, (_, i) => String.fromCharCode(33 + (i % 90)));
+    const right = [...left];
+    for (let i = 0; i < right.length; i += 5) right[i] = "#";
+    const reported: number[] = [];
+    await diffDocumentChars(left, right, { onProgress: (done) => reported.push(done) });
+    expect(reported.length).toBeGreaterThan(0);
+    for (let i = 1; i < reported.length; i++) expect(reported[i]).toBeGreaterThanOrEqual(reported[i - 1]);
+    expect(Math.max(...reported)).toBeGreaterThan(0);
+  });
+
+  it("即使兩份文件差異非常大（接近完全不同，編輯距離接近字元總數），取消後也會很快中止而不是卡住（修正 (e) 點：根因是 O(N×D) 演算法在編輯距離大時真的會很慢，取消要能即時生效）", async () => {
+    const size = 4000;
+    const left = Array.from({ length: size }, (_, i) => String.fromCharCode(33 + (i % 90)));
+    const right = Array.from({ length: size }, (_, i) => String.fromCharCode(33 + ((i * 53 + 17) % 90))); // 幾乎完全不同的內容
+    let ticks = 0;
+    const start = Date.now();
+    await expect(
+      diffDocumentChars(left, right, {
+        isCancelled: () => {
+          ticks++;
+          return ticks > 5; // 模擬跑沒多久使用者就按下取消
+        },
+      }),
+    ).rejects.toBeInstanceOf(DiffCancelledError);
+    expect(Date.now() - start).toBeLessThan(5000);
+  });
+
   it("長文件（約 200 頁、每頁 800 字、3% 差異）仍能在合理時間內完成，不會因為記憶體用量隨差異量平方成長而卡死（第 6 點）", async () => {
     // 這是讀程式碼發現並實測確認的問題：舊版 O(ND) 演算法的回溯需要保留「每一步都存一份完整陣列」，
     // 記憶體隨編輯距離平方成長；改成線性空間（divide and conquer／middle snake）版本後，

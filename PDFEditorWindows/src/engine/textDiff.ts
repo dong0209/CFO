@@ -63,18 +63,26 @@ interface Run {
 }
 
 interface DiffYielder {
-  /** 在每一輪遞迴／每一步 d 呼叫：節流地把控制權交還事件迴圈，並檢查是否已取消。 */
-  tick(): Promise<void>;
+  /**
+   * 在每一輪遞迴／每一步 d 呼叫：節流地把控制權交還事件迴圈，並檢查是否已取消。
+   * `position` 是目前處理到的左側字元位置，用來節流回報進度（不需要每次呼叫都真的回報）。
+   */
+  tick(position: number): Promise<void>;
 }
 
-function createYielder(isCancelled?: () => boolean): DiffYielder {
+function createYielder(isCancelled?: () => boolean, onProgress?: (done: number, total: number) => void, total = 0): DiffYielder {
   let lastYield = Date.now();
   let calls = 0;
+  let lastReported = -1;
   return {
-    async tick() {
+    async tick(position) {
       calls++;
       if (isCancelled?.()) throw new DiffCancelledError();
       if (calls % 16 === 0 || Date.now() - lastYield > 20) {
+        if (onProgress && position !== lastReported) {
+          onProgress(position, total);
+          lastReported = position;
+        }
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         lastYield = Date.now();
         if (isCancelled?.()) throw new DiffCancelledError();
@@ -107,7 +115,7 @@ async function bisect(a: string[], aLo: number, aHi: number, b: string[], bLo: n
   let k2end = 0;
 
   for (let d = 0; d < maxD; d++) {
-    await yielder.tick();
+    await yielder.tick(aLo);
 
     for (let k1 = -d + k1start; k1 <= d - k1end; k1 += 2) {
       const k1Offset = vOffset + k1;
@@ -171,7 +179,7 @@ async function bisect(a: string[], aLo: number, aHi: number, b: string[], bLo: n
 
 /** 計算 [aLo,aHi) × [bLo,bHi) 範圍內的差異，按順序回傳區段（已去除共同前後綴）。 */
 async function diffBox(a: string[], aLo: number, aHi: number, b: string[], bLo: number, bHi: number, yielder: DiffYielder): Promise<Run[]> {
-  await yielder.tick();
+  await yielder.tick(aLo);
 
   let prefix = 0;
   const maxPrefix = Math.min(aHi - aLo, bHi - bLo);
@@ -236,6 +244,12 @@ function mergeRuns(runs: Run[]): Array<{ kind: DiffSpanKind; aStart: number; aEn
 export interface DiffOptions {
   /** 回傳 true 時中止比對（丟出 DiffCancelledError）。 */
   isCancelled?: () => boolean;
+  /**
+   * 節流回報比對進度：done 是左側字元陣列目前處理到的位置（非精確累計，但在遞迴過程中單調不減，
+   * 足以換算成「大約第幾頁」），total 是左側字元總數。差異演算法是逐字元的分治法（Myers），不是
+   * 逐頁處理，所以沒有「第幾頁」這個概念本身，呼叫端可自行用字元位置對應回頁碼。
+   */
+  onProgress?: (done: number, total: number) => void;
 }
 
 /**
@@ -362,7 +376,15 @@ function slideAndMergeBoundaries(spans: DiffSpan[], leftChars: string[], rightCh
 export async function diffDocumentChars(leftChars: string[], rightChars: string[], options: DiffOptions = {}): Promise<DiffSpan[]> {
   const left = filterSignificant(leftChars);
   const right = filterSignificant(rightChars);
-  const yielder = createYielder(options.isCancelled);
+  // 回報進度的位置是過濾後陣列（忽略空白等不影響比對的字元）的索引，換算回原始陣列的索引，
+  // 呼叫端才能正確對應回頁碼。
+  const onProgress = options.onProgress
+    ? (filteredPos: number, filteredTotal: number) => {
+        const originalPos = filteredTotal > 0 ? (left.map[Math.min(filteredPos, left.map.length - 1)] ?? leftChars.length) : 0;
+        options.onProgress!(originalPos, leftChars.length);
+      }
+    : undefined;
+  const yielder = createYielder(options.isCancelled, onProgress, left.chars.length);
   const runs = left.chars.length === 0 && right.chars.length === 0 ? [] : await diffBox(left.chars, 0, left.chars.length, right.chars, 0, right.chars.length, yielder);
   const groups = mergeRuns(runs);
 
