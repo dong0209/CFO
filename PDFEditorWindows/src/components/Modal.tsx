@@ -1,8 +1,12 @@
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { api } from "../lib/api";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 interface ModalEntry {
   id: number;
   render: () => ReactNode;
+  /** 對話框在顯示時出錯：關掉它並讓等待結果的程式碼繼續往下走（結果視同取消）。 */
+  abort: () => void;
 }
 
 let modals: ModalEntry[] = [];
@@ -22,7 +26,7 @@ export function showModal<T>(render: (done: (value: T) => void) => ReactNode): P
       emit();
       resolve(value);
     };
-    modals = [...modals, { id, render: () => render(done) }];
+    modals = [...modals, { id, render: () => render(done), abort: () => done(undefined as T) }];
     emit();
   });
 }
@@ -43,7 +47,17 @@ export function ModalHost() {
     <>
       {list.map((m) => (
         <div className="modal-backdrop" key={m.id}>
-          {m.render()}
+          {/* 單一對話框顯示時出錯，只關掉這個對話框並說明原因，不讓整個畫面消失 */}
+          <ErrorBoundary
+            onError={(error) => {
+              m.abort();
+              api()
+                .message({ type: "error", message: "這個視窗發生錯誤，已關閉", detail: `${error.message}\n\n錯誤已記錄，可從「說明 ▸ 關於」開啟錯誤紀錄資料夾。` })
+                .catch(() => {});
+            }}
+          >
+            {m.render()}
+          </ErrorBoundary>
         </div>
       ))}
     </>

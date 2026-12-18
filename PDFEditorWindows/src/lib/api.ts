@@ -15,6 +15,10 @@ export interface UpdateCheckResult {
   url: string | null;
   /** 設定時表示檢查失敗（例如沒有網路連線），不代表已確認是最新版本 */
   error: string | null;
+  /** 失敗的類型：certificate＝憑證不被信任（例如公司防火牆攔截加密連線）、timeout＝逾時、network＝一般網路問題 */
+  errorKind?: "certificate" | "timeout" | "network" | "server" | "parse";
+  /** 檢查失敗時，請使用者自行用瀏覽器前往查看有沒有新版本的網址 */
+  manualUrl?: string;
 }
 
 export interface ResolvedFont {
@@ -59,6 +63,10 @@ export interface DesktopApi {
   writeTableXlsx(folder: string, name: string, rows: TableCellValue[][]): Promise<string>;
   writeDocx(filePath: string, pages: DocxPageData[]): Promise<void>;
   checkForUpdate(): Promise<UpdateCheckResult>;
+  /** 把畫面發生的錯誤寫進錯誤紀錄檔 */
+  logError(kind: string, detail: string): Promise<void>;
+  /** 開啟錯誤紀錄所在的資料夾 */
+  openLogFolder(): Promise<void>;
   showInFolder(path: string): Promise<void>;
   openExternal(url: string): Promise<void>;
   message(options: MessageOptions): Promise<number>;

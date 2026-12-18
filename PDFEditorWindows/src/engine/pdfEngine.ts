@@ -1066,8 +1066,12 @@ export class PdfEngine {
     const fields = acro.get("Fields");
     if (fields.isNull()) return false;
     for (let i = 0; i < fields.length; i++) {
-      const field = fields.get(i);
-      if (field.get("FT").asName() === "Sig" && !field.get("V").isNull()) return true;
+      try {
+        const field = fields.get(i);
+        if (field.get("FT").asName() === "Sig" && !field.get("V").isNull()) return true;
+      } catch {
+        // 欄位結構不標準（例如欄位型別不是名稱）時略過這一個欄位，不讓整個檢查失敗
+      }
     }
     return false;
   }
@@ -1182,13 +1186,37 @@ export class PdfEngine {
     };
 
     for (let i = 0; i < fields.length; i++) {
-      const field = fields.get(i);
-      if (field.get("FT").asName() !== "Sig") continue;
-      const sig = field.get("V");
-      if (sig.isNull()) continue;
-      const fieldName = field.get("T").isNull() ? `簽章 ${i + 1}` : field.get("T").asString();
-      const signingTime = parsePdfDate(sig.get("M").isNull() ? null : sig.get("M").asString());
-      const pageIndex = pageOf(field);
+      let field: mupdf.PDFObject;
+      let sig: mupdf.PDFObject;
+      let fieldName: string;
+      let signingTime: Date | null;
+      let pageIndex: number | null;
+      try {
+        field = fields.get(i);
+        if (field.get("FT").asName() !== "Sig") continue;
+        sig = field.get("V");
+        if (sig.isNull()) continue;
+        fieldName = field.get("T").isNull() ? `簽章 ${i + 1}` : field.get("T").asString();
+        signingTime = parsePdfDate(sig.get("M").isNull() ? null : sig.get("M").asString());
+        pageIndex = pageOf(field);
+      } catch (error) {
+        // 簽章欄位本身的結構不標準（例如欄位型別不是名稱）：列為「無法解析」，而不是讓整個驗證丟出錯誤、畫面卡住
+        results.push({
+          fieldName: `簽章 ${i + 1}`,
+          pageIndex: null,
+          signerCommonName: null,
+          issuerCommonName: null,
+          signingTime: null,
+          selfSigned: false,
+          certificateNotBefore: null,
+          certificateNotAfter: null,
+          modifiedSinceSigning: true,
+          trust: "unchecked",
+          revocation: "unchecked",
+          error: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
 
       try {
         const byteRangeObj = sig.get("ByteRange");
@@ -2369,6 +2397,12 @@ export class PdfEngine {
       const ys = corners.map((p) => p[1]);
       return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as Rect;
     });
+  }
+
+  /** 頁面的完整範圍（頁面座標），供整頁掃描辨識（OCR）使用。 */
+  pageRect(id: number, pageIndex: number): Rect {
+    const [x0, y0, x1, y1] = this.page(id, pageIndex).getBounds();
+    return [x0, y0, x1, y1];
   }
 
   /** 在一頁的文字層中依規則找出命中位置；以文字區塊為單位串接字元，讓換行後直接相連的字串也能比對到。 */

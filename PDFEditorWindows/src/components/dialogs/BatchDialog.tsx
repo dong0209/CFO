@@ -281,7 +281,7 @@ export function BatchDialog({ done }: { done: Done }) {
           </label>
           <label className="check">
             <input type="checkbox" checked={checkImages} onChange={(e) => setCheckImages(e.target.checked)} />
-            <span>也用文字辨識（OCR）檢查頁面上的圖片內文字（不論圖片大小）；圖片本身不會因為頁面有文字層就被視為已檢查過</span>
+            <span>也用文字辨識（OCR）檢查掃描頁（整頁是圖片、沒有文字層）與頁面上的圖片內文字（不論圖片大小）；比較花時間，辨識中可按取消，取消後不會顯示不完整的結果</span>
           </label>
           <p className="hint">套用前會先掃描所有檔案，列出每一筆命中的檔名、頁碼與前後文供你逐筆勾選取消；沒有文字層的頁面（掃描檔）會列為尚未檢查並提示先做 OCR，頁面上若還有圖片也會列出提示。確認後才會永久移除，套用後會對輸出檔重新搜尋一次並回報是否仍有殘留。</p>
         </>

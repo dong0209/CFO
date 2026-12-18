@@ -567,6 +567,22 @@ export interface BatchRedactionFileScan {
   imagePages: number[];
   /** 需要密碼或無法開啟時，看得懂的中文錯誤訊息；null 代表成功掃描。 */
   error: string | null;
+  /** 勾選 OCR 後，實際用 OCR 辨識完成的頁面（含掃描頁與有圖片的頁）；沒做 OCR 或沒辨識到的頁面不在其中。 */
+  ocrDonePages?: number[];
+  /** 勾選 OCR 後，辨識過程失敗的原因（例如辨識引擎載入失敗）；null 代表沒有失敗。 */
+  ocrError?: string | null;
+}
+
+/** 掃描頁（沒有文字層）裡，還沒有被檢查過的頁面：沒勾 OCR、OCR 失敗或被取消的頁面都算在內。 */
+export function uncheckedScannedPages(f: Pick<BatchRedactionFileScan, "scannedPages" | "ocrDonePages">): number[] {
+  const done = new Set(f.ocrDonePages ?? []);
+  return f.scannedPages.filter((p) => !done.has(p));
+}
+
+/** 有文字層、但頁面上還有圖片的頁面裡，圖片內文字還沒有被 OCR 檢查過的頁面。 */
+export function uncheckedImagePages(f: Pick<BatchRedactionFileScan, "imagePages" | "ocrDonePages">): number[] {
+  const done = new Set(f.ocrDonePages ?? []);
+  return f.imagePages.filter((p) => !done.has(p));
 }
 
 /**
@@ -638,6 +654,52 @@ export async function scanImageTextForRedaction(engineId: number, pages: number[
     }
   }
   return matches;
+}
+
+export interface WholePageScanResult {
+  matches: RedactionMatch[];
+  /** 整頁 OCR 完整辨識完成的頁面（索引從 0 開始） */
+  donePages: number[];
+  /** 辨識失敗的頁面與原因（沒有完成的頁面不會出現在 donePages） */
+  failedPages: Array<{ page: number; reason: string }>;
+}
+
+/**
+ * 掃描頁（整頁都是圖片、沒有文字層）：用 OCR 辨識整頁文字，再依規則比對。命中以辨識到的那一行文字的
+ * 外框為範圍（和圖片 OCR 一樣是 source: "image"），套用時會把圖片上那一塊像素永久塗黑。
+ * 單一頁面辨識失敗只記錄原因並繼續下一頁；使用者取消時立刻停止，已完成的頁面仍會回傳。
+ */
+export async function scanWholePagesForRedaction(
+  engineId: number,
+  pages: number[],
+  rules: RedactionRuleDef[],
+  onPage?: (page: number, index: number, total: number) => void,
+): Promise<WholePageScanResult> {
+  const matches: RedactionMatch[] = [];
+  const donePages: number[] = [];
+  const failedPages: Array<{ page: number; reason: string }> = [];
+  for (const [index, page] of pages.entries()) {
+    if (batchCancelRequested) break;
+    onPage?.(page, index, pages.length);
+    try {
+      const rect = await engine.pageRect(engineId, page);
+      const lines = await recognizeRegion(engineId, page, rect);
+      // 辨識到一半被取消的頁面不算完成（結果可能不完整）
+      if (batchCancelRequested) break;
+      for (const line of lines) {
+        for (const m of scanText(line.text, rules)) {
+          matches.push({
+            id: `scan-${page}-${line.bbox.join(",")}-${m.start}`, ruleId: m.ruleId, ruleLabel: m.ruleLabel, source: "image",
+            page, text: m.text, context: `掃描頁 OCR 辨識：${line.text}`, rect: line.bbox, refId: null, bookmarkPath: null, metadataField: null,
+          });
+        }
+      }
+      donePages.push(page);
+    } catch (error) {
+      failedPages.push({ page, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { matches, donePages, failedPages };
 }
 
 /**
@@ -862,9 +924,10 @@ export async function removeSecurityDocument() {
  * 也不會動到目前開啟中分頁的內容）。密碼只在這次呼叫中使用，呼叫完成後不會被保留。
  */
 export async function signDocumentAction(tab: DocTab, pageIndex: number, rect: Rect, pfxBytes: Uint8Array, password: string, signerLabel?: string): Promise<boolean> {
-  const path = await api().saveDialog("數位簽章", `${stem(tab)}-已簽署.pdf`);
-  if (!path) return false;
+  // 選擇存檔位置也放進錯誤處理裡：任何一步出錯都會說明原因，而不是讓錯誤往外丟、對話框無聲消失。
   const ok = await guard("簽署失敗", async () => {
+    const path = await api().saveDialog("數位簽章", `${stem(tab)}-已簽署.pdf`);
+    if (!path) return false;
     const data = await engine.signDocument(tab.engineId, pageIndex, rect, pfxBytes, password, signerLabel);
     await api().writeFile(path, data);
     await alertDialog("已完成數位簽章", `已另存已簽署的版本至「${baseName(path)}」。`);

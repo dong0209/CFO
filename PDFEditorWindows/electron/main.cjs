@@ -1,5 +1,5 @@
 // Electron 主程序：視窗、選單、檔案存取、列印、簽名與最近開啟檔案。
-const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, shell, safeStorage } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, shell, safeStorage } = require("electron");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
@@ -101,6 +101,79 @@ if (!app.requestSingleInstanceLock()) {
 
 function pdfArgs(argv) {
   return argv.slice(1).filter((arg) => !arg.startsWith("-") && /\.(pdf|png|jpe?g|gif|bmp|tiff?|webp)$/i.test(arg) && fs.existsSync(arg)).map((arg) => path.resolve(arg));
+}
+
+// MARK: - 錯誤紀錄（問題發生時留下線索，視窗異常結束時也能查原因）
+
+const LOG_MAX_BYTES = 512 * 1024;
+const logDir = () => path.join(app.getPath("userData"), "logs");
+
+/** 把錯誤寫進使用者資料夾的 logs/error.log（超過 512 KB 就換成 error.log.old），寫入本身失敗時不再丟出新的錯誤。 */
+function logError(kind, detail) {
+  try {
+    fs.mkdirSync(logDir(), { recursive: true });
+    const file = path.join(logDir(), "error.log");
+    try {
+      if (fs.statSync(file).size > LOG_MAX_BYTES) fs.renameSync(file, `${file}.old`);
+    } catch {
+      // 檔案還不存在
+    }
+    const text = detail instanceof Error ? detail.stack || detail.message : typeof detail === "string" ? detail : JSON.stringify(detail);
+    fs.appendFileSync(file, `[${new Date().toISOString()}] v${app.getVersion()} ${kind}: ${text}\n`);
+  } catch {
+    // 紀錄失敗不影響程式
+  }
+}
+
+let lastProblemNotice = 0;
+/** 主程序發生未預期的錯誤時，提醒使用者一次（10 秒內不重複），程式本身繼續執行。 */
+function noticeProblem(detail) {
+  const now = Date.now();
+  if (now - lastProblemNotice < 10000 || !app.isReady()) return;
+  lastProblemNotice = now;
+  dialog
+    .showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+      type: "error",
+      noLink: true,
+      title: APP_TITLE,
+      message: "程式發生未預期的錯誤",
+      detail: `${detail}\n\n程式會繼續執行；若有異常，請先儲存檔案後重新開啟。錯誤已記錄在：\n${path.join(logDir(), "error.log")}`,
+      buttons: ["確定"],
+    })
+    .catch(() => {});
+}
+
+process.on("uncaughtException", (error) => {
+  logError("主程序未捕捉的例外", error);
+  noticeProblem(error?.message ?? String(error));
+});
+process.on("unhandledRejection", (reason) => {
+  logError("主程序未處理的 Promise 錯誤", reason instanceof Error ? reason : String(reason));
+});
+app.on("child-process-gone", (_event, details) => logError("子程序結束", details));
+
+/** 畫面（renderer）意外結束時：記錄原因，告知使用者並讓他選擇重新載入或結束，不會讓視窗無聲消失。 */
+async function recoverFromRendererGone(details) {
+  logError("畫面處理程序意外結束", details);
+  if (details.reason === "clean-exit" || allowClose) return;
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  const { response } = await dialog.showMessageBox(window, {
+    type: "error",
+    noLink: true,
+    title: APP_TITLE,
+    message: "畫面意外中止",
+    detail: `PDF 編輯器的畫面意外中止（原因：${details.reason}），尚未儲存的修改可能無法保留。\n錯誤已記錄在：\n${path.join(logDir(), "error.log")}`,
+    buttons: ["重新載入畫面", "結束程式"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response === 0 && !window.isDestroyed()) {
+    window.webContents.reload();
+  } else {
+    allowClose = true;
+    app.quit();
+  }
 }
 
 // MARK: - 設定檔（最近開啟、簽名）
@@ -271,7 +344,17 @@ function createWindow() {
     mainWindow?.webContents.send("close-request");
   });
   mainWindow.on("closed", () => {
+    logError("視窗已關閉", allowClose ? "使用者確認關閉" : "非使用者確認的關閉（請留意前面的錯誤紀錄）");
     mainWindow = null;
+  });
+  // 畫面當掉、無回應或載入失敗時留下紀錄；畫面意外結束時讓使用者選擇重新載入，而不是讓視窗無聲消失。
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    recoverFromRendererGone(details).catch((error) => logError("處理畫面中止時發生錯誤", error));
+  });
+  mainWindow.on("unresponsive", () => logError("視窗沒有回應", "畫面程序超過數秒沒有回應"));
+  mainWindow.on("responsive", () => logError("視窗恢復回應", ""));
+  mainWindow.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+    if (isMainFrame) logError("畫面載入失敗", `${code} ${description} ${url}`);
   });
 
   // 外部連結以系統瀏覽器開啟，避免在 App 內導覽
@@ -403,7 +486,16 @@ function registerIpc() {
     await writeDocxExport(filePath, pages);
   });
 
-  ipcMain.handle("update:check", () => checkForUpdate(app.getVersion()));
+  // 用 Electron 的 net.fetch（Chromium 網路堆疊）連線：會使用 Windows 系統憑證庫與系統代理設定，
+  // 公司網路自行安裝的根憑證因此也認得；不使用 Node 內建的 fetch。
+  ipcMain.handle("update:check", () => checkForUpdate(app.getVersion(), (url, init) => net.fetch(url, init)));
+
+  // 畫面回報的錯誤（未處理的例外、畫面元件錯誤）寫進同一份錯誤紀錄；並可開啟紀錄資料夾。
+  ipcMain.handle("log:error", (_e, kind, detail) => logError(`畫面：${String(kind).slice(0, 100)}`, String(detail).slice(0, 5000)));
+  ipcMain.handle("log:open-folder", async () => {
+    fs.mkdirSync(logDir(), { recursive: true });
+    await shell.openPath(logDir());
+  });
 
   ipcMain.handle("shell:show", (_e, filePath) => shell.showItemInFolder(filePath));
   ipcMain.handle("shell:open-external", (_e, url) => openExternalSafe(url));

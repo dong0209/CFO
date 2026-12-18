@@ -1,4 +1,5 @@
 import type { PdfEngine } from "../engine/pdfEngine";
+import { api } from "./api";
 
 type Remote<T> = {
   [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<R> : never;
@@ -32,6 +33,25 @@ worker.addEventListener("message", (event) => {
   if (error !== undefined) request.reject(new Error(error));
   else request.resolve(result);
 });
+
+/**
+ * 引擎（Worker）本身意外中止時，所有還在等回應的呼叫會永遠等不到結果，畫面就停在「處理中」。
+ * 這裡讓它們立刻失敗並帶出原因，呼叫端的錯誤處理才有機會告訴使用者發生了什麼事。
+ */
+function failAllPending(reason: string) {
+  const error = new Error(reason);
+  const waiting = [...pending.values()];
+  pending.clear();
+  for (const request of waiting) request.reject(error);
+}
+
+worker.addEventListener("error", (event) => {
+  event.preventDefault();
+  const reason = `PDF 引擎意外中止：${event.message || "未知原因"}。請儲存目前的工作後重新啟動程式。`;
+  void api()?.logError("PDF 引擎意外中止", `${event.message} (${event.filename}:${event.lineno})`)?.catch(() => {});
+  failAllPending(reason);
+});
+worker.addEventListener("messageerror", () => failAllPending("PDF 引擎傳回了無法讀取的資料"));
 
 async function call(method: string, args: unknown[]): Promise<unknown> {
   await ready;

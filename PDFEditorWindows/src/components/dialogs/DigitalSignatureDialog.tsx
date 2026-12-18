@@ -4,6 +4,7 @@ import { api } from "../../lib/api";
 import { engine } from "../../lib/engine";
 import { signDocumentAction } from "../../state/actions";
 import { type DocTab } from "../../state/store";
+import { reportError } from "../ErrorBoundary";
 import { Dialog } from "../Modal";
 import { RegionPicker } from "./TableExtractDialog";
 
@@ -27,9 +28,18 @@ export function DigitalSignatureDialog({ tab, done }: { tab: DocTab; done: Done 
   const [password, setPassword] = useState("");
   const [signerLabel, setSignerLabel] = useState("");
   const [signing, setSigning] = useState(false);
+  /** 檢查文件既有簽章時發生的錯誤（仍可新增簽章，不讓整個對話框卡在「正在檢查」或消失） */
+  const [existingError, setExistingError] = useState<string | null>(null);
 
   const reloadExisting = async () => {
-    setExisting(await engine.verifySignatures(tab.engineId));
+    try {
+      setExisting(await engine.verifySignatures(tab.engineId));
+      setExistingError(null);
+    } catch (error) {
+      reportError("檢查既有數位簽章失敗", error);
+      setExisting([]);
+      setExistingError(error instanceof Error ? error.message : String(error));
+    }
   };
 
   useEffect(() => {
@@ -38,12 +48,17 @@ export function DigitalSignatureDialog({ tab, done }: { tab: DocTab; done: Done 
   }, [tab.engineId]);
 
   const pickCertificate = async () => {
-    const [file] = await api().openFiles("certificate", false, "選擇憑證檔（.pfx／.p12）");
-    if (file) setCertFile({ name: file.name, data: file.data });
+    try {
+      const [file] = await api().openFiles("certificate", false, "選擇憑證檔（.pfx／.p12）");
+      if (file) setCertFile({ name: file.name, data: file.data });
+    } catch (error) {
+      reportError("選擇憑證檔失敗", error);
+      await api().message({ type: "error", message: "無法讀取憑證檔", detail: error instanceof Error ? error.message : String(error) });
+    }
   };
 
   const sign = async () => {
-    if (!certFile || !rect) return;
+    if (!certFile || !rect || signing) return;
     setSigning(true);
     try {
       const ok = await signDocumentAction(tab, page, rect, certFile.data, password, signerLabel.trim() || undefined);
@@ -52,6 +67,10 @@ export function DigitalSignatureDialog({ tab, done }: { tab: DocTab; done: Done 
         setCertFile(null);
         setRect(null);
       }
+    } catch (error) {
+      // 簽署流程中任何沒被內部處理到的錯誤：說明原因並留下紀錄，對話框保持開著，已填的資料不會消失
+      reportError("數位簽章流程失敗", error);
+      await api().message({ type: "error", message: "簽署失敗", detail: error instanceof Error ? error.message : String(error) });
     } finally {
       setSigning(false);
     }
@@ -66,6 +85,9 @@ export function DigitalSignatureDialog({ tab, done }: { tab: DocTab; done: Done 
       onConfirm={sign}
       width={620}
     >
+      {existingError && (
+        <p className="warning">無法檢查文件裡既有的數位簽章：{existingError}。仍可新增簽章，但請小心既有簽章可能因此失效。</p>
+      )}
       {existing === null ? (
         <p className="hint">正在檢查文件裡既有的簽章…</p>
       ) : existing.length > 0 ? (
@@ -100,7 +122,7 @@ export function DigitalSignatureDialog({ tab, done }: { tab: DocTab; done: Done 
           </ul>
           <hr />
         </>
-      ) : (
+      ) : existingError ? null : (
         <p className="hint">這份文件目前沒有數位簽章。</p>
       )}
 

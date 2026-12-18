@@ -8,6 +8,9 @@ import { compressDocument, exportImages, mutate, splitDocument, stem, targetPage
 import { type DocTab, hexToRgb, updateTab } from "../../state/store";
 import { Dialog } from "../Modal";
 
+/** 檢查更新連不上時，請使用者自行用瀏覽器前往查看有沒有新版本的網址（與 electron/update.cjs 的 MANUAL_DOWNLOAD_URL 相同）。 */
+const MANUAL_DOWNLOAD_URL = "https://github.com/dong0209/CFO";
+
 const COMPRESS_OPTIONS: Array<{ id: CompressLevel; label: string; hint: string }> = [
   { id: "low", label: "低（畫質優先）", hint: "影像維持較高解析度，檔案略為縮小" },
   { id: "medium", label: "中（平衡）", hint: "影像降到約 150dpi，畫質與大小平衡" },
@@ -424,6 +427,14 @@ export function AboutDialog({ done }: { done: Done }) {
     setResult(null);
     try {
       setResult(await api().checkForUpdate());
+    } catch (error) {
+      setResult({
+        hasUpdate: false,
+        latestVersion: null,
+        url: null,
+        error: `檢查更新時發生錯誤：${error instanceof Error ? error.message : String(error)}`,
+        manualUrl: MANUAL_DOWNLOAD_URL,
+      });
     } finally {
       setChecking(false);
     }
@@ -436,11 +447,25 @@ export function AboutDialog({ done }: { done: Done }) {
       </p>
       <p className="muted">所有處理都在本機完成，不會上傳任何檔案。</p>
       <p className="hint">使用 MuPDF（AGPL-3.0）處理 PDF、Tesseract（Apache-2.0）進行文字辨識、Electron 與 React 建構介面。</p>
+      <p className="hint">
+        程式發生錯誤時會留下紀錄，方便查原因（只存在這台電腦，不會上傳）。{" "}
+        <button onClick={() => api().openLogFolder().catch(() => {})}>開啟錯誤紀錄資料夾</button>
+      </p>
       <div className="field">
         <button onClick={checkUpdate} disabled={checking}>
           {checking ? "檢查中…" : "檢查更新"}
         </button>
-        {result?.error && <p className="warning">{result.error}</p>}
+        {result?.error && (
+          <>
+            <p className="warning">{result.error}</p>
+            {result.manualUrl && (
+              <p>
+                <span className="muted small">手動查看新版本：{result.manualUrl}</span>{" "}
+                <button onClick={() => api().openExternal(result.manualUrl!)}>用瀏覽器開啟</button>
+              </p>
+            )}
+          </>
+        )}
         {result && !result.error && !result.hasUpdate && <p className="muted">目前已是最新版本。</p>}
         {result?.hasUpdate && (
           <p>
