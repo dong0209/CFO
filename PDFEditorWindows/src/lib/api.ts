@@ -1,6 +1,6 @@
 import type { FontRequest } from "../engine/fonts";
 import type { FolderIndex } from "../engine/folderSearch";
-import type { TableCellValue } from "../engine/types";
+import type { DocxPageData, TableCellValue } from "../engine/types";
 
 export interface LoadedFile {
   path: string;
@@ -30,7 +30,7 @@ export interface MessageOptions {
 export interface DesktopApi {
   openFiles(kind: "pdf" | "images" | "certificate", multiple: boolean, title?: string): Promise<LoadedFile[]>;
   readFile(path: string): Promise<LoadedFile>;
-  saveDialog(title: string, defaultName: string, kind?: "pdf" | "text"): Promise<string | null>;
+  saveDialog(title: string, defaultName: string, kind?: "pdf" | "text" | "docx"): Promise<string | null>;
   chooseFolder(title: string): Promise<string | null>;
   /** 列出資料夾中（僅該層）的 PDF 檔案完整路徑 */
   listPdfs(folder: string): Promise<string[]>;
@@ -48,6 +48,7 @@ export interface DesktopApi {
   writeFile(path: string, data: Uint8Array | string): Promise<void>;
   writeFiles(folder: string, files: Array<{ name: string; data: Uint8Array }>): Promise<string[]>;
   writeTableXlsx(folder: string, name: string, rows: TableCellValue[][]): Promise<string>;
+  writeDocx(filePath: string, pages: DocxPageData[]): Promise<void>;
   showInFolder(path: string): Promise<void>;
   openExternal(url: string): Promise<void>;
   message(options: MessageOptions): Promise<number>;

@@ -45,7 +45,7 @@ function buildMenu({ send, recent, openRecent }) {
         item("另存新檔…", "save-as", "CmdOrCtrl+Shift+S"),
         {
           label: "匯出",
-          submenu: [item("匯出為圖片…", "export-images"), item("匯出文字…", "export-text"), item("匯出壓縮版本…", "export-compressed"), item("表格擷取成 Excel…", "table-extract")],
+          submenu: [item("匯出為圖片…", "export-images"), item("匯出文字…", "export-text"), item("匯出為 Word…", "export-word"), item("匯出壓縮版本…", "export-compressed"), item("表格擷取成 Excel…", "table-extract")],
         },
         item("壓縮檔案大小…", "compress"),
         item("文件內容（中繼資料）…", "metadata"),

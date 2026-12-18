@@ -17,6 +17,7 @@
   "author": "PDF 編輯器",
   "license": "AGPL-3.0-or-later",
   "dependencies": {
+    "docx": "^9.17.0",
     "exceljs": "^4.4.0"
   },
   "devDependencies": {
@@ -32,6 +33,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "electron": "^44.4.5",
     "electron-builder": "^26.15.3",
+    "jszip": "^3.10.2",
     "mupdf": "^1.28.1",
     "node-forge": "^1.4.5",
     "playwright-core": "^1.63.0",

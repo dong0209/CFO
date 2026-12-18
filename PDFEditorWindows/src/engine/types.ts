@@ -286,6 +286,13 @@ export interface TextLine {
   angle: number;
 }
 
+/** 匯出為 Word：單一頁面的文字行（供主程序用 docx 套件組成段落），每一行對應輸出檔中的一個段落 */
+export interface DocxPageData {
+  /** false 表示沒有文字層（掃描檔），lines 一律為空陣列，由呼叫端標示提醒文字 */
+  hasText: boolean;
+  lines: Array<{ text: string; bold: boolean; italic: boolean }>;
+}
+
 // MARK: - 影像編輯模式
 
 export interface FontData {

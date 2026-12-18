@@ -309,6 +309,17 @@ export async function exportText() {
   });
 }
 
+export async function exportWord() {
+  const tab = activeTab();
+  if (!tab) return;
+  const path = await api().saveDialog("匯出為 Word", `${stem(tab)}.docx`, "docx");
+  if (!path) return;
+  await guard("匯出失敗", async () => {
+    await api().writeDocx(path, await engine.exportDocxPages(tab.engineId));
+    toast("已匯出 Word 文件");
+  });
+}
+
 export async function exportCompressed() {
   const tab = activeTab();
   if (!tab) return;
@@ -1074,6 +1085,7 @@ const commandHandlers: Record<string, Handler> = {
   save: () => save(),
   "save-as": () => saveAs(),
   "export-text": exportText,
+  "export-word": exportWord,
   "export-compressed": exportCompressed,
   print: printDocument,
   "close-tab": needsDoc((tab) => closeTab(tab.key)),

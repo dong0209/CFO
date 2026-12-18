@@ -6,6 +6,7 @@ const path = require("node:path");
 const { buildMenu } = require("./menu.cjs");
 const fonts = require("./fonts.cjs");
 const ExcelJS = require("exceljs");
+const { Document, Packer, Paragraph, TextRun } = require("docx");
 
 const LOW_CONFIDENCE_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF59D" } };
 
@@ -28,6 +29,29 @@ async function writeTableXlsx(filePath, rows) {
     });
   }
   await workbook.xlsx.writeFile(filePath);
+}
+
+/** 把匯出文字行（含粗體／斜體）寫成真正的 .docx：每個 PDF 文字行對應一個段落，
+ *  頁面之間插入分頁符；沒有文字層的頁面（掃描檔）寫入提醒文字，而不是略過不提示。 */
+async function writeDocxExport(filePath, pages) {
+  const children = [];
+  pages.forEach((page, i) => {
+    const pageBreakBefore = i > 0;
+    if (!page.hasText) {
+      children.push(new Paragraph({ pageBreakBefore, children: [new TextRun({ text: `（第 ${i + 1} 頁為掃描檔，沒有文字層，無法轉出文字，建議先做文字辨識（OCR）後再匯出）`, italics: true })] }));
+      return;
+    }
+    if (page.lines.length === 0) {
+      children.push(new Paragraph({ pageBreakBefore, children: [new TextRun({ text: `（第 ${i + 1} 頁沒有文字內容）`, italics: true })] }));
+      return;
+    }
+    page.lines.forEach((line, j) => {
+      children.push(new Paragraph({ pageBreakBefore: pageBreakBefore && j === 0, children: [new TextRun({ text: line.text, bold: line.bold, italics: line.italic })] }));
+    });
+  });
+  const doc = new Document({ sections: [{ children }] });
+  const buffer = await Packer.toBuffer(doc);
+  await fsp.writeFile(filePath, buffer);
 }
 
 const APP_TITLE = "PDF 編輯器";
@@ -312,7 +336,9 @@ function registerIpc() {
   ipcMain.handle("dialog:save", async (_e, { title, defaultName, kind }) => {
     const filters = kind === "text"
       ? [{ name: "文字檔", extensions: ["txt"] }]
-      : [{ name: "PDF 文件", extensions: ["pdf"] }];
+      : kind === "docx"
+        ? [{ name: "Word 文件", extensions: ["docx"] }]
+        : [{ name: "PDF 文件", extensions: ["pdf"] }];
     const result = await dialog.showSaveDialog(mainWindow, { title, defaultPath: defaultName, filters });
     return result.canceled ? null : result.filePath;
   });
@@ -370,6 +396,10 @@ function registerIpc() {
     const target = path.join(folder, path.basename(name));
     await writeTableXlsx(target, rows);
     return target;
+  });
+
+  ipcMain.handle("doc:write-docx", async (_e, filePath, pages) => {
+    await writeDocxExport(filePath, pages);
   });
 
   ipcMain.handle("shell:show", (_e, filePath) => shell.showItemInFolder(filePath));

@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as mupdf from "mupdf";
 import forge from "node-forge";
+import JSZip from "jszip";
 import { _electron as electron } from "playwright-core";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -142,6 +143,19 @@ try {
   await menu("export-text");
   await page.waitForFunction(() => document.querySelector(".toast")?.textContent?.includes("已匯出文字"), null, { timeout: 10000 });
   assert.ok(readFileSync(textOut, "utf8").includes("Body text for Alpha page 2"), "匯出的文字應包含內容");
+
+  step("匯出為 Word（第 10 項）：產生真正的 .docx，內容與粗體標題皆正確");
+  const docxOut = join(work, "Alpha.docx");
+  await mockSave(docxOut);
+  await menu("export-word");
+  await page.waitForFunction(() => document.querySelector(".toast")?.textContent?.includes("已匯出 Word 文件"), null, { timeout: 10000 });
+  assert.ok(existsSync(docxOut), "應產生 .docx 檔案");
+  {
+    const zip = await JSZip.loadAsync(readFileSync(docxOut));
+    const xml = await zip.file("word/document.xml").async("string");
+    assert.ok(xml.includes("Alpha 2"), "Word 內容應包含頁面標題文字");
+    assert.ok(xml.includes("Body text for Alpha page 1"), "Word 內容應包含內文文字");
+  }
 
   step("擷取頁面");
   const extracted = join(work, "擷取.pdf");

@@ -193,6 +193,16 @@ async function smokeTestDirectExe(exePath, samplePdf, work) {
     await page.locator(".dialog button", { hasText: /^取消$/ }).click();
     await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
 
+    // 3c. 能匯出 Word：直接呼叫打包後主程序的 IPC（doc:write-docx），確認 docx 套件（第 10 項
+    //     新增的依賴）在打包、壓縮過的正式建置中也能正確運作，而不是只在開發環境可用。
+    const docxOut = join(work, "smoke.docx");
+    await page.evaluate(
+      async ({ path, pages }) => window.api.writeDocx(path, pages),
+      { path: docxOut, pages: [{ hasText: true, lines: [{ text: "Smoke Word Export", bold: true, italic: false }] }] },
+    );
+    assert.ok(existsSync(docxOut), "應成功寫出 docx");
+    console.log("  ✓ 已成功匯出 Word（確認 docx 在打包後的主程序中可用）");
+
     const relevantErrors = errors.filter((e) => !/Autofill|DevTools|Electron Security Warning|Parameter not found/.test(e));
     assert.deepEqual(relevantErrors, [], `畫面不應有錯誤：\n${relevantErrors.join("\n")}`);
 

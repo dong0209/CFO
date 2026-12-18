@@ -7,7 +7,7 @@ import {
 } from "./pdfSign";
 import { scanText } from "./redaction";
 import type {
-  AnnotInfo, DocInfo, ImageFormat, LinkInfo, MarkupKind, Matrix, MergeBookItem, MergeBookOptions, OcrLine, OpenResult, OutlineNode,
+  AnnotInfo, DocInfo, DocxPageData, ImageFormat, LinkInfo, MarkupKind, Matrix, MergeBookItem, MergeBookOptions, OcrLine, OpenResult, OutlineNode,
   CompressLevel, DiffChar, DiffSpanKind, DocMetadata, ExtractedImage, FormFieldSpec, PageInfo, PageNumberOptions, Point, Quad, Rect, RenderResult, RGB, SaveOptions, SearchHit, ShapeKind,
   EditorPageImage, FontData, ImageEditObject, ImageEditResult,
   RedactionMatch, RedactionRuleDef, RedactionScanResult, SignatureCheckResult,
@@ -2519,6 +2519,25 @@ export class PdfEngine {
     const parts: string[] = [];
     for (let i = 0; i < doc.countPages(); i++) parts.push(`--- 第 ${i + 1} 頁 ---\n${this.pageText(id, i).trim()}`);
     return parts.join("\n\n");
+  }
+
+  /**
+   * 匯出為 Word：取出每頁的文字行（沿用與直接編輯文字相同的粗體／斜體判斷），交給主程序用
+   * docx 套件組成段落。每個 PDF 文字行對應輸出檔中的一個段落，不會偵測並合併成自然換行的
+   * 整段文字。沒有文字層的頁面（掃描檔）回傳 hasText: false，由呼叫端標示提醒文字。
+   */
+  exportDocxPages(id: number): DocxPageData[] {
+    const doc = this.doc(id);
+    const pages: DocxPageData[] = [];
+    for (let i = 0; i < doc.countPages(); i++) {
+      if (!this.hasText(id, i)) {
+        pages.push({ hasText: false, lines: [] });
+        continue;
+      }
+      const lines = this.textLines(id, i).filter((l) => l.text.trim().length > 0);
+      pages.push({ hasText: true, lines: lines.map((l) => ({ text: l.text, bold: l.bold, italic: l.italic })) });
+    }
+    return pages;
   }
 
   hasText(id: number, pageIndex: number): boolean {
