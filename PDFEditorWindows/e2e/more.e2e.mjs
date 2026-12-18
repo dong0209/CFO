@@ -157,6 +157,33 @@ try {
     assert.ok(xml.includes("Body text for Alpha page 1"), "Word 內容應包含內文文字");
   }
 
+  step("檢查更新（第 11 項）：只比對版號，不自動下載或安裝，有新版時提供發行頁網址");
+  await app.evaluate(({ shell }) => {
+    globalThis.__openedUrls = [];
+    shell.openExternal = async (url) => { globalThis.__openedUrls.push(url); };
+    globalThis.fetch = async () => ({ status: 200, ok: true, json: async () => ({ tag_name: "v99.0.0", html_url: "https://example.invalid/releases/v99.0.0" }) });
+  });
+  await menu("about");
+  await page.locator(".dialog", { hasText: "關於 PDF 編輯器" }).waitFor({ timeout: 5000 });
+  await page.locator(".dialog button", { hasText: "檢查更新" }).click();
+  await page.waitForFunction(() => document.querySelector(".dialog")?.textContent?.includes("有新版本 99.0.0 可用"), null, { timeout: 10000 });
+  await page.locator(".dialog button", { hasText: "前往下載頁" }).click();
+  const openedUrls = await app.evaluate(() => globalThis.__openedUrls);
+  assert.deepEqual(openedUrls, ["https://example.invalid/releases/v99.0.0"], "應開啟瀏覽器前往發行頁，而不是自動下載或安裝");
+  await page.locator(".dialog button", { hasText: /^取消$/ }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
+  step("檢查更新：沒有新版本時顯示已是最新版本，不會誤報有更新");
+  await app.evaluate(() => {
+    globalThis.fetch = async () => ({ status: 404, ok: false, json: async () => ({}) });
+  });
+  await menu("about");
+  await page.locator(".dialog", { hasText: "關於 PDF 編輯器" }).waitFor({ timeout: 5000 });
+  await page.locator(".dialog button", { hasText: "檢查更新" }).click();
+  await page.waitForFunction(() => document.querySelector(".dialog")?.textContent?.includes("目前已是最新版本"), null, { timeout: 10000 });
+  await page.locator(".dialog button", { hasText: /^取消$/ }).click();
+  await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });
+
   step("擷取頁面");
   const extracted = join(work, "擷取.pdf");
   await mockSave(extracted);

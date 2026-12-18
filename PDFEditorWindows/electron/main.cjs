@@ -5,6 +5,7 @@ const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { buildMenu } = require("./menu.cjs");
 const fonts = require("./fonts.cjs");
+const { checkForUpdate } = require("./update.cjs");
 const ExcelJS = require("exceljs");
 const { Document, Packer, Paragraph, TextRun } = require("docx");
 
@@ -401,6 +402,8 @@ function registerIpc() {
   ipcMain.handle("doc:write-docx", async (_e, filePath, pages) => {
     await writeDocxExport(filePath, pages);
   });
+
+  ipcMain.handle("update:check", () => checkForUpdate(app.getVersion()));
 
   ipcMain.handle("shell:show", (_e, filePath) => shell.showItemInFolder(filePath));
   ipcMain.handle("shell:open-external", (_e, url) => openExternalSafe(url));

@@ -8,6 +8,15 @@ export interface LoadedFile {
   data: Uint8Array;
 }
 
+/** 檢查更新的結果：只比對版號，絕不自動下載或安裝，有新版時僅提供發行頁網址供使用者自行前往下載。 */
+export interface UpdateCheckResult {
+  hasUpdate: boolean;
+  latestVersion: string | null;
+  url: string | null;
+  /** 設定時表示檢查失敗（例如沒有網路連線），不代表已確認是最新版本 */
+  error: string | null;
+}
+
 export interface ResolvedFont {
   data: Uint8Array;
   /** 字型集合（.ttc）中的第幾個字型 */
@@ -49,6 +58,7 @@ export interface DesktopApi {
   writeFiles(folder: string, files: Array<{ name: string; data: Uint8Array }>): Promise<string[]>;
   writeTableXlsx(folder: string, name: string, rows: TableCellValue[][]): Promise<string>;
   writeDocx(filePath: string, pages: DocxPageData[]): Promise<void>;
+  checkForUpdate(): Promise<UpdateCheckResult>;
   showInFolder(path: string): Promise<void>;
   openExternal(url: string): Promise<void>;
   message(options: MessageOptions): Promise<number>;

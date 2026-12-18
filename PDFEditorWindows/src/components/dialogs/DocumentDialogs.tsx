@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { PAGE_NUMBER_PRESETS, indicesFromRanges, parsePageRanges, renderPageNumber } from "../../engine/pageRanges";
 import type { CompressLevel, DocMetadata, ImageFormat, StampPosition } from "../../engine/types";
+import { api, type UpdateCheckResult } from "../../lib/api";
 import { engine } from "../../lib/engine";
 import { lastOcrLanguage, type OcrLanguage, OCR_LANGUAGES, runOcr } from "../../lib/ocr";
 import { compressDocument, exportImages, mutate, splitDocument, stem, targetPages } from "../../state/actions";
@@ -415,6 +416,19 @@ export function ShortcutsDialog({ done }: { done: Done }) {
 }
 
 export function AboutDialog({ done }: { done: Done }) {
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<UpdateCheckResult | null>(null);
+
+  const checkUpdate = async () => {
+    setChecking(true);
+    setResult(null);
+    try {
+      setResult(await api().checkForUpdate());
+    } finally {
+      setChecking(false);
+    }
+  };
+
   return (
     <Dialog title="關於 PDF 編輯器" onCancel={() => done()} onConfirm={() => done()}>
       <p>
@@ -422,6 +436,26 @@ export function AboutDialog({ done }: { done: Done }) {
       </p>
       <p className="muted">所有處理都在本機完成，不會上傳任何檔案。</p>
       <p className="hint">使用 MuPDF（AGPL-3.0）處理 PDF、Tesseract（Apache-2.0）進行文字辨識、Electron 與 React 建構介面。</p>
+      <div className="field">
+        <button onClick={checkUpdate} disabled={checking}>
+          {checking ? "檢查中…" : "檢查更新"}
+        </button>
+        {result?.error && <p className="warning">{result.error}</p>}
+        {result && !result.error && !result.hasUpdate && <p className="muted">目前已是最新版本。</p>}
+        {result?.hasUpdate && (
+          <p>
+            有新版本 {result.latestVersion} 可用。
+            {result.url && (
+              <>
+                {" "}
+                <button onClick={() => api().openExternal(result.url!)}>前往下載頁</button>
+              </>
+            )}
+            <br />
+            <span className="muted">本程式不會自動下載或安裝更新，請自行確認來源後下載安裝。</span>
+          </p>
+        )}
+      </div>
     </Dialog>
   );
 }
