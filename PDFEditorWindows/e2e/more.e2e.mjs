@@ -200,6 +200,9 @@ try {
   const certErrorText = await page.locator(".dialog").textContent();
   assert.ok(/不會.*關閉憑證檢查/.test(certErrorText), `應明確說明不會關閉憑證檢查：${certErrorText}`);
   assert.ok(certErrorText.includes("https://github.com/dong0209/CFO"), `應提供手動查看新版本的網址：${certErrorText}`);
+  // 版面瑕疵回歸測試：這段說明文字曾經被包在 .field 的三欄格線裡，擠成一個字一行的窄欄。
+  const errorBox = await page.locator(".update-check-result .warning").boundingBox();
+  assert.ok(errorBox && errorBox.width > 200, `錯誤說明文字的寬度應該足夠正常換行，不應被擠成窄欄：${JSON.stringify(errorBox)}`);
   await page.locator(".dialog button", { hasText: "用瀏覽器開啟" }).waitFor({ timeout: 5000 });
   await page.locator(".dialog button", { hasText: /^取消$/ }).click();
   await page.waitForSelector(".dialog", { state: "detached", timeout: 5000 });

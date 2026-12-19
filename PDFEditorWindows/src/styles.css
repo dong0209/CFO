@@ -211,6 +211,11 @@ select.widget { color: #000; background: rgba(255, 255, 255, 0.85); }
 .dialog-buttons button { min-width: 80px; }
 .field { display: grid; grid-template-columns: 110px 1fr auto; align-items: center; gap: 10px; margin: 8px 0; }
 .field output { min-width: 44px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* 「檢查更新」結果區塊：不能放進 .field 的三欄格線（那是給「標籤／輸入框／單位」用的），
+   否則長一點的說明文字（尤其是連不上網時的錯誤說明與網址）會被擠進很窄的格線欄，一個字一行。 */
+.update-check { margin: 8px 0; }
+.update-check-result { margin-top: 8px; width: 100%; min-width: 0; }
+.update-check-result p { width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .check { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
 .radio { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; cursor: pointer; }
 .radio input { margin-top: 3px; }

@@ -451,34 +451,38 @@ export function AboutDialog({ done }: { done: Done }) {
         程式發生錯誤時會留下紀錄，方便查原因（只存在這台電腦，不會上傳）。{" "}
         <button onClick={() => api().openLogFolder().catch(() => {})}>開啟錯誤紀錄資料夾</button>
       </p>
-      <div className="field">
+      <div className="update-check">
         <button onClick={checkUpdate} disabled={checking}>
           {checking ? "檢查中…" : "檢查更新"}
         </button>
-        {result?.error && (
-          <>
-            <p className="warning">{result.error}</p>
-            {result.manualUrl && (
-              <p>
-                <span className="muted small">手動查看新版本：{result.manualUrl}</span>{" "}
-                <button onClick={() => api().openExternal(result.manualUrl!)}>用瀏覽器開啟</button>
-              </p>
-            )}
-          </>
-        )}
-        {result && !result.error && !result.hasUpdate && <p className="muted">目前已是最新版本。</p>}
-        {result?.hasUpdate && (
-          <p>
-            有新版本 {result.latestVersion} 可用。
-            {result.url && (
+        {result && (
+          <div className="update-check-result">
+            {result.error && (
               <>
-                {" "}
-                <button onClick={() => api().openExternal(result.url!)}>前往下載頁</button>
+                <p className="warning">{result.error}</p>
+                {result.manualUrl && (
+                  <p>
+                    <span className="muted small">手動查看新版本：{result.manualUrl}</span>{" "}
+                    <button onClick={() => api().openExternal(result.manualUrl!)}>用瀏覽器開啟</button>
+                  </p>
+                )}
               </>
             )}
-            <br />
-            <span className="muted">本程式不會自動下載或安裝更新，請自行確認來源後下載安裝。</span>
-          </p>
+            {!result.error && !result.hasUpdate && <p className="muted">目前已是最新版本。</p>}
+            {result.hasUpdate && (
+              <p>
+                有新版本 {result.latestVersion} 可用。
+                {result.url && (
+                  <>
+                    {" "}
+                    <button onClick={() => api().openExternal(result.url!)}>前往下載頁</button>
+                  </>
+                )}
+                <br />
+                <span className="muted">本程式不會自動下載或安裝更新，請自行確認來源後下載安裝。</span>
+              </p>
+            )}
+          </div>
         )}
       </div>
     </Dialog>
